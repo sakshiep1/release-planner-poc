@@ -7,6 +7,16 @@ import type {
   ScanRunOut,
   ConfigOut,
   JiraStatus,
+  ZStreamRun,
+  ZStreamRunSummary,
+  ZStreamScriptInfo,
+  ZStreamDefaults,
+  ZStreamStageLog,
+  CreateZStreamRunRequest,
+  ReleaseYamlOut,
+  JqlSearchOut,
+  ZStreamPreflight,
+  RebaseInputs,
 } from "../types";
 
 const BASE = "/api/v1";
@@ -74,4 +84,168 @@ export const api = {
   generatePlan: () => fetch(`${BASE}/plan/generate`, { method: "POST" }),
 
   syncBranches: () => fetch(`${BASE}/branches/sync`, { method: "POST" }),
+
+  // ─── Z-Stream Automation ───────────────────────────────────
+  getZStreamRuns: () => fetchJSON<ZStreamRunSummary[]>(`${BASE}/zstream/runs`),
+
+  getZStreamRun: (version: string) =>
+    fetchJSON<ZStreamRun>(`${BASE}/zstream/runs/${encodeURIComponent(version)}`),
+
+  getZStreamScripts: () =>
+    fetchJSON<ZStreamScriptInfo[]>(`${BASE}/zstream/scripts`),
+
+  getZStreamDefaults: (version: string, branch?: string) => {
+    const params = new URLSearchParams({ version });
+    if (branch) params.set("branch", branch);
+    return fetchJSON<ZStreamDefaults>(`${BASE}/zstream/defaults?${params}`);
+  },
+
+  createZStreamRun: async (req: CreateZStreamRunRequest): Promise<ZStreamRun> => {
+    const res = await fetch(`${BASE}/zstream/runs`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(req),
+    });
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new Error(body.detail || `${res.status} ${res.statusText}`);
+    }
+    return res.json();
+  },
+
+  runZStreamStage: async (
+    version: string,
+    stageKey: string,
+    opts: { subKey?: string; force?: boolean; extraArgs?: string[] } = {},
+  ) => {
+    const res = await fetch(
+      `${BASE}/zstream/runs/${encodeURIComponent(version)}/stages/${stageKey}/run`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sub_key: opts.subKey || "",
+          force: opts.force || false,
+          extra_args: opts.extraArgs || [],
+        }),
+      },
+    );
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new Error(body.detail || `${res.status} ${res.statusText}`);
+    }
+    return res.json();
+  },
+
+  updateZStreamStage: async (
+    version: string,
+    stageKey: string,
+    body: { status?: string; notes?: string; artifacts?: Record<string, unknown> },
+    subKey = "",
+  ) => {
+    const params = subKey ? `?sub_key=${encodeURIComponent(subKey)}` : "";
+    const res = await fetch(
+      `${BASE}/zstream/runs/${encodeURIComponent(version)}/stages/${stageKey}${params}`,
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      },
+    );
+    if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+    return res.json();
+  },
+
+  getZStreamStageLog: (version: string, stageKey: string, subKey = "") => {
+    const params = subKey ? `?sub_key=${encodeURIComponent(subKey)}` : "";
+    return fetchJSON<ZStreamStageLog>(
+      `${BASE}/zstream/runs/${encodeURIComponent(version)}/stages/${stageKey}/log${params}`,
+    );
+  },
+
+  searchCvesByJql: async (jql: string) => {
+    const res = await fetch(`${BASE}/zstream/cve-search`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ jql }),
+    });
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new Error(body.detail || `${res.status} ${res.statusText}`);
+    }
+    return res.json() as Promise<JqlSearchOut>;
+  },
+
+  saveSelectedCves: async (
+    version: string,
+    cveIds: string[],
+    markCompleted = false,
+    jql?: string,
+  ) => {
+    const res = await fetch(
+      `${BASE}/zstream/runs/${encodeURIComponent(version)}/selected-cves`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          cve_ids: cveIds,
+          mark_completed: markCompleted,
+          jql: jql ?? null,
+        }),
+      },
+    );
+    if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+    return res.json() as Promise<ZStreamRun>;
+  },
+
+  ackCveRecheck: async (version: string) => {
+    const res = await fetch(
+      `${BASE}/zstream/runs/${encodeURIComponent(version)}/ack-cve-recheck`,
+      { method: "POST" },
+    );
+    if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+    return res.json() as Promise<ZStreamRun>;
+  },
+
+  getZStreamPreflight: () => fetchJSON<ZStreamPreflight>(`${BASE}/zstream/preflight`),
+
+  saveRebaseInputs: async (version: string, inputs: RebaseInputs) => {
+    const res = await fetch(
+      `${BASE}/zstream/runs/${encodeURIComponent(version)}/rebase-inputs`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(inputs),
+      },
+    );
+    if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+    return res.json() as Promise<ZStreamRun>;
+  },
+
+  generateReleaseYaml: async (version: string) => {
+    const res = await fetch(
+      `${BASE}/zstream/runs/${encodeURIComponent(version)}/release-yaml/generate`,
+      { method: "POST" },
+    );
+    if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+    return res.json() as Promise<ReleaseYamlOut>;
+  },
+
+  getReleaseYaml: (version: string) =>
+    fetchJSON<ReleaseYamlOut>(
+      `${BASE}/zstream/runs/${encodeURIComponent(version)}/release-yaml`,
+    ),
+
+  saveReleaseYaml: async (version: string, content: string, markCompleted = false) => {
+    const res = await fetch(
+      `${BASE}/zstream/runs/${encodeURIComponent(version)}/release-yaml`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content, mark_completed: markCompleted }),
+      },
+    );
+    if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+    return res.json() as Promise<ReleaseYamlOut>;
+  },
 };

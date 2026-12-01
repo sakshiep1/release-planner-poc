@@ -51,14 +51,21 @@ async def init_db() -> None:
 
     # Lightweight migration: add columns that may not exist in older DBs
     async with engine.begin() as conn:
-        for col, col_type, default in [
-            ("linked_jira_tickets_json", "TEXT", "'[]'"),
+        for table, col, col_type, default in [
+            ("branch_cves", "linked_jira_tickets_json", "TEXT", "'[]'"),
+            ("zstream_runs", "cve_recheck_pending", "BOOLEAN", "0"),
+            ("zstream_runs", "selected_cve_ids_json", "TEXT", "'[]'"),
+            ("zstream_runs", "istio_csr_version", "TEXT", "''"),
+            ("zstream_runs", "previous_upstream_version", "TEXT", "''"),
+            ("zstream_runs", "previous_istio_csr_version", "TEXT", "''"),
+            ("zstream_runs", "cve_jql", "TEXT", "''"),
+            ("zstream_runs", "chaibot_prompt", "TEXT", "''"),
         ]:
             try:
                 await conn.execute(
-                    text(f"ALTER TABLE branch_cves ADD COLUMN {col} {col_type} DEFAULT {default}")
+                    text(f"ALTER TABLE {table} ADD COLUMN {col} {col_type} DEFAULT {default}")
                 )
-                logger.info("Added column branch_cves.%s", col)
+                logger.info("Added column %s.%s", table, col)
             except Exception:
                 pass  # column already exists
 

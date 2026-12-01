@@ -2,7 +2,9 @@
   "server": {
     "host": "0.0.0.0",
     "port": 8000,
-    "cors_origins": ["http://localhost:5173"],
+    "cors_origins": [
+      "http://localhost:5173"
+    ],
     "log_level": "info"
   },
   "database": {
@@ -23,8 +25,65 @@
   },
   "jira": {
     "url": "https://redhat.atlassian.net",
-    "email": "spatidar@redhat.com",
-    "api_token": ""
+    "email": "cdate@redhat.com",
+    "api_token": "ATATT3xFfGF0z6XPaiiwF86NKOtPmDw1WRTAc3mpMGIFVwqA7AEAXepyp1pW-RiQelew88z__xsckf8Rk5baM-245KWlvmr2CWlW68sRAmcpYzk809L6y5-f5fW-PWUZeHsP7hw640yQiWiEoWxDEOvyLcPm54xFJR6mzVOReI0Ec8KKkYjvf_s=FC47388F"
+  },
+  "zstream": {
+    "scripts_repo_path": "../z-stream-automation",
+    "python_bin": "python3",
+    "timeout_s": 3600,
+    "safe_mode": true,
+    "repo_dirs": {
+      "cert-manager-operator": "",
+      "ocp-build-data": "",
+      "cert-manager-operator-release": ""
+    },
+    "rebase_repos": {
+      "cert-manager": {
+        "upstream": "cert-manager/cert-manager",
+        "downstream": "openshift/cert-manager-operator",
+        "makefile_var": "CERT_MANAGER_VERSION",
+        "minor": ""
+      },
+      "istio-csr": {
+        "upstream": "cert-manager/istio-csr",
+        "downstream": "openshift/cert-manager-operator",
+        "makefile_var": "ISTIO_CSR_VERSION",
+        "minor": ""
+      }
+    },
+    "scripts": {
+      "rebase_check": "scripts/check_rebase.py",
+      "rebase_automation": "rebase_automation.sh",
+      "validate_state": "scripts/validate-release-state.sh",
+      "cve_analysis": "scripts/analyze_cve_comments.py",
+      "version_bump": "scripts/art/bump-operator-version.sh",
+      "art_files": "scripts/art/check-art-files.sh",
+      "ocp_build_data": "scripts/art/check-ocp-build-data.sh",
+      "qe": "scripts/art/run-qe.sh",
+      "shipment_mr": "scripts/art/check-shipment-mr.sh",
+      "tag_collision": "scripts/tag-collision-check.sh"
+    },
+    "credentials": {
+      "github_token": "",
+      "gitlab_token": "",
+      "registry_user": "",
+      "registry_token": "",
+      "kubeconfig": ""
+    },
+    "jira_tracker": {
+      "project_key": "CM",
+      "issue_type": "Task",
+      "summary_template": "Z-Stream release cert-manager-operator v{version}",
+      "description_template": "Z-stream release tracker for cert-manager-operator v{version} (branch {branch}, channel {channel})."
+    },
+    "default_ocp_versions": [
+      "4.17",
+      "4.18",
+      "4.19",
+      "4.20",
+      "4.21"
+    ]
   },
   "releases_config": "releases.yaml"
 }

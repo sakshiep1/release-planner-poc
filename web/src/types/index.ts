@@ -141,6 +141,198 @@ export interface ConfigOut {
   urgency_rules: Record<string, unknown>;
 }
 
+export type ZStreamStageKey =
+  | "create_tracker"
+  | "rebase_pr"
+  | "cve_analysis"
+  | "release_yaml"
+  | "version_bump_pr"
+  | "art_handoff"
+  | "art_stage_builds"
+  | "qe_validation";
+
+export type ZStreamStageKind = "form" | "script" | "ui" | "manual" | "group";
+
+export interface ZStreamStage {
+  id: string;
+  stage_key: ZStreamStageKey;
+  sub_key: string;
+  order: number;
+  title: string;
+  kind: ZStreamStageKind;
+  status: string;
+  started_at: string | null;
+  completed_at: string | null;
+  exit_code: number | null;
+  artifacts: Record<string, unknown>;
+  notes: string;
+  script_available: boolean;
+  unlocked: boolean;
+  optional: boolean;
+}
+
+export interface ZStreamRun {
+  id: string;
+  version: string;
+  branch_name: string;
+  previous_version: string;
+  channel: string;
+  csv_name: string;
+  replaces_csv: string;
+  upstream_version: string;
+  istio_csr_version: string;
+  previous_upstream_version: string;
+  previous_istio_csr_version: string;
+  ocp_versions: string[];
+  target_date: string | null;
+  jira_key: string;
+  status: string;
+  cve_recheck_pending: boolean;
+  selected_cve_ids: string[];
+  cve_jql: string;
+  chaibot_prompt: string;
+  notes: string;
+  created_at: string;
+  updated_at: string;
+  stages: ZStreamStage[];
+}
+
+export interface ZStreamRunSummary {
+  version: string;
+  branch_name: string;
+  status: string;
+  jira_key: string;
+  created_at: string;
+}
+
+export interface ZStreamScriptInfo {
+  key: string;
+  title: string;
+  path: string;
+  available: boolean;
+}
+
+export interface ZStreamDefaults {
+  branch_name?: string;
+  previous_version?: string;
+  channel?: string;
+  csv_name?: string;
+  replaces_csv?: string;
+  ocp_versions: string[];
+  jira_project_key: string;
+  jira_issue_type: string;
+}
+
+export interface CreateZStreamRunRequest {
+  version: string;
+  branch_name?: string;
+  previous_version?: string;
+  channel?: string;
+  csv_name?: string;
+  replaces_csv?: string;
+  upstream_version?: string;
+  istio_csr_version?: string;
+  ocp_versions?: string[];
+  target_date?: string | null;
+  notes?: string;
+  create_jira_ticket?: boolean;
+  existing_jira_key?: string;
+}
+
+export interface JqlCveHit {
+  cve_id: string;
+  jira_key: string;
+  summary: string;
+  status: string;
+  severity: string;
+  cvss_score: number | null;
+  due_date: string;
+  affected_image: string;
+}
+
+export interface JqlSearchOut {
+  jql: string;
+  count: number;
+  results: JqlCveHit[];
+}
+
+export interface ZStreamStageLog {
+  stage_key: string;
+  sub_key: string;
+  status: string;
+  exit_code: number | null;
+  log: string;
+}
+
+export interface ReleaseYamlOut {
+  version: string;
+  content: string;
+  status: string;
+  path: string;
+  exists_on_disk: boolean;
+}
+
+export interface RebaseInputs {
+  upstream_version?: string;
+  istio_csr_version?: string;
+  previous_version?: string;
+  previous_upstream_version?: string;
+  previous_istio_csr_version?: string;
+}
+
+/** One component inspected by the rebase check. */
+export interface RebaseComponent {
+  name: string;
+  upstream_repo: string;
+  downstream_repo: string;
+  current: string;
+  latest: string;
+  rebase_available: boolean;
+}
+
+export interface RebaseCheckArtifacts {
+  components?: RebaseComponent[];
+  rebase_available?: boolean;
+}
+
+/** Structured summary parsed from rebase_automation.sh output. */
+export interface RebaseStepResult {
+  step: string;
+  title: string;
+  status: string;
+  detail: string;
+}
+
+export interface RebaseVersionChange {
+  component: string;
+  from: string;
+  to: string;
+}
+
+export interface RebaseArtifacts {
+  dry_run?: boolean;
+  detected_versions?: Record<string, string>;
+  version_changes?: RebaseVersionChange[];
+  steps?: RebaseStepResult[];
+  planned_changes?: string[];
+  modified_files?: string[];
+  errors?: string[];
+}
+
+export interface ZStreamToolCheck {
+  name: string;
+  purpose: string;
+  available: boolean;
+}
+
+export interface ZStreamPreflight {
+  automation_root: string;
+  automation_root_exists: boolean;
+  safe_mode: boolean;
+  tools: ZStreamToolCheck[];
+  missing_required: string[];
+}
+
 export interface JiraStatus {
   enabled: boolean;
   credentials_configured?: boolean;

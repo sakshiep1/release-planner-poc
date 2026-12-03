@@ -171,13 +171,6 @@ export interface ZStreamStage {
   optional: boolean;
 }
 
-/** One per actionable bucket: the ordered steps an agent follows to raise a PR. */
-export interface ZStreamPrPrompt {
-  bucket: string;
-  title: string;
-  steps: string[];
-}
-
 export interface ZStreamRun {
   id: string;
   version: string;
@@ -199,7 +192,6 @@ export interface ZStreamRun {
   cve_jql: string;
   chaibot_prompt: string;
   cve_buckets: Record<string, string[]>;
-  cve_pr_prompts: ZStreamPrPrompt[];
   notes: string;
   created_at: string;
   updated_at: string;
@@ -212,6 +204,20 @@ export interface ZStreamRunSummary {
   status: string;
   jira_key: string;
   created_at: string;
+}
+
+/** A CM version discovered from the downstream operator repo's branches. */
+export interface ZStreamAvailableVersion {
+  version: string;
+  branch: string;
+  cert_manager_version: string;
+  istio_csr_version: string;
+}
+
+export interface ZStreamAvailableVersions {
+  versions: ZStreamAvailableVersion[];
+  source: string;
+  error: string;
 }
 
 export interface ZStreamScriptInfo {

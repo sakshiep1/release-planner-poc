@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../services/api";
 import type {
   ReleaseBranch,
+  ZStreamAvailableVersion,
   ZStreamPreflight,
   ZStreamRun,
   ZStreamRunSummary,
@@ -253,12 +254,15 @@ export default function ZStreamAutomation({
   jiraBaseUrl,
   selectedVersion,
   onVersionsChange,
+  availableVersions = [],
 }: {
   branches: ReleaseBranch[];
   jiraBaseUrl: string;
   /** Version chosen in the global header; drives the whole tab. */
   selectedVersion: string;
   onVersionsChange: (runs: ZStreamRunSummary[]) => void;
+  /** All available CM versions discovered from the operator repo. */
+  availableVersions?: ZStreamAvailableVersion[];
 }) {
   const [run, setRun] = useState<ZStreamRun | null>(null);
   const [creating, setCreating] = useState(false);
@@ -299,7 +303,9 @@ export default function ZStreamAutomation({
       setError(null);
     } catch (e: any) {
       setRun(null);
-      setError(e.message);
+      // A selected version with no automation yet is a normal state (picked
+      // from the available-versions list), not an error.
+      if (!String(e.message || "").startsWith("404")) setError(e.message);
     } finally {
       setLoading(false);
     }
@@ -390,7 +396,13 @@ export default function ZStreamAutomation({
             <button className={btnGhost} onClick={() => setCreating(false)}>
               ← Cancel
             </button>
-            <CreateRunForm branches={branches} onCreated={onCreated} />
+            <CreateRunForm
+              key={selectedVersion}
+              branches={branches}
+              availableVersions={availableVersions}
+              initialVersion={selectedVersion}
+              onCreated={onCreated}
+            />
           </>
         )}
       </div>
@@ -403,7 +415,11 @@ export default function ZStreamAutomation({
         <p className="text-sm text-terminal-muted">
           No z-stream automations yet. Create one to get started.
         </p>
-        <CreateRunForm branches={branches} onCreated={onCreated} />
+        <CreateRunForm
+          branches={branches}
+          availableVersions={availableVersions}
+          onCreated={onCreated}
+        />
       </div>
     );
   }

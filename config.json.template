@@ -26,19 +26,21 @@
   "jira": {
     "url": "https://redhat.atlassian.net",
     "email": "<your-redhat-email@redhat.com>",
-    "api_token": "<your-atlassian-api-token>"
+    "api_token": "<your-atlassian-api-token>",
+    "chaibot_author": "ship-help-jira@redhat.com",
+    "project_key": "CM"
   },
   "llm": {
     "enabled": false,
-    "provider": "openai",
-    "api_key": "",
-    "base_url": "https://api.openai.com/v1",
-    "model": "",
+    "provider": "anthropic",
+    "api_key": "<your-enmaas-api-key>",
+    "base_url": "https://api.enmaas.devshift.net/v1",
+    "model": "claude-sonnet-5-5",
     "system_prompt_path": "automation/skills/zstream-cve-triage/system-prompt.md",
     "skill_path": "automation/skills/zstream-cve-triage/SKILL.md",
     "temperature": 0.0,
-    "max_tokens": 2000,
-    "timeout_s": 120
+    "max_tokens": 16384,
+    "timeout_s": 600
   },
   "zstream": {
     "scripts_repo_path": "automation",
@@ -57,7 +59,9 @@
       "cert-manager-1.19": "1.25",
       "cert-manager-1.20": "1.26"
     },
-    "rebase_pr_components": ["cert-manager"],
+    "rebase_pr_components": [
+      "cert-manager"
+    ],
     "rebase_repos": {
       "cert-manager": {
         "upstream": "cert-manager/cert-manager",

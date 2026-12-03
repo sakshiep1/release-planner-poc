@@ -203,7 +203,10 @@ def derive_defaults(version: str, branch_name: str = "") -> dict:
     """Derive channel / CSV / replaces metadata from an x.y.z product version."""
     parts = version.strip().lstrip("v").split(".")
     out: dict[str, str] = {}
-    if len(parts) >= 2:
+    # Only derive a minor line from a version with a real X.Y — a partial
+    # version typed into the form ("1.", "1.1") must never pin a bogus
+    # branch like cert-manager-1. on the run.
+    if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
         minor = f"{parts[0]}.{parts[1]}"
         out["channel"] = f"stable-v{minor}"
         out["branch_name"] = branch_name or f"cert-manager-{minor}"
@@ -700,10 +703,6 @@ async def _apply_post_stage_effects(
         if isinstance(buckets, dict):
             run.cve_buckets_json = json.dumps(buckets)
             logger.info("Stored %d CVE buckets for %s", len(buckets), run.version)
-        pr_prompts = artifacts.get("pr_prompts")
-        if isinstance(pr_prompts, list):
-            run.cve_pr_prompts_json = json.dumps(pr_prompts)
-            logger.info("Stored %d PR prompt(s) for %s", len(pr_prompts), run.version)
         return
 
     return

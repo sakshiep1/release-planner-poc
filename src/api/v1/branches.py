@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import logging
+import re
+
 from fastapi import APIRouter
 
 from sqlalchemy import select
@@ -12,6 +15,22 @@ from src.schemas.branch import BranchOut
 from src.services.config_loader import get_releases_config
 
 router = APIRouter(prefix="/branches", tags=["branches"])
+
+logger = logging.getLogger(__name__)
+
+_BRANCH_RE = re.compile(r"^cert-manager-(\d+)\.(\d+)$")
+
+
+def _minor_key(name_or_version: str) -> tuple[int, int] | None:
+    """('cert-manager-1.21' | '1.21') -> (1, 21); None when unparseable."""
+    text = (name_or_version or "").strip()
+    m = _BRANCH_RE.match(text)
+    if m:
+        return (int(m.group(1)), int(m.group(2)))
+    parts = text.split(".")
+    if len(parts) == 2 and all(p.isdigit() for p in parts):
+        return (int(parts[0]), int(parts[1]))
+    return None
 
 
 @router.get("", response_model=list[BranchOut])
@@ -46,7 +65,21 @@ async def list_branches(db: DBSession):
 
 @router.post("/sync")
 async def sync_branches(db: DBSession):
-    """Sync branches from releases.yaml config into the database."""
+    """Sync branches into the database.
+
+    Two sources, merged by name:
+      1. releases.yaml — carries the rich metadata (OCP version, support
+         dates, EUS flag).
+      2. The downstream operator repo (GitHub) — every cert-manager-X.Y
+         branch, discovered live, so the dashboard is not limited to the
+         versions hardcoded in releases.yaml.
+
+    Every branch is synced as active: ALL cert-manager lines are shown —
+    the matrix, the branch selector and the z-stream flows never hide a
+    version.
+    """
+    from src.services.version_discovery import discover_available_versions
+
     config = get_releases_config()
     synced = 0
 
@@ -63,7 +96,7 @@ async def sync_branches(db: DBSession):
                 support_start=bc.support_start,
                 support_end=bc.support_end,
                 is_eus=bc.is_eus,
-                active=bc.active,
+                active=True,
             )
             db.add(branch)
             existing_by_name[bc.name] = branch
@@ -74,7 +107,33 @@ async def sync_branches(db: DBSession):
             existing.support_start = bc.support_start
             existing.support_end = bc.support_end
             existing.is_eus = bc.is_eus
-            existing.active = bc.active
+            existing.active = True
+
+    # Merge the branches discovered on the operator repo.
+    discovered = await discover_available_versions()
+    if discovered.get("error"):
+        logger.warning("Branch sync: %s", discovered["error"])
+    for row in discovered.get("versions", []):
+        name = row.get("branch", "")
+        minor = _minor_key(name) if name else None
+        if not minor:
+            continue
+        existing = existing_by_name.get(name)
+        if existing is not None:
+            existing.active = True  # every line stays visible
+            continue
+        branch = ReleaseBranch(
+            name=name,
+            ocp_version="",
+            cert_manager_version=f"{minor[0]}.{minor[1]}",
+            support_start=None,
+            support_end=None,
+            is_eus=False,
+            active=True,
+        )
+        db.add(branch)
+        existing_by_name[name] = branch
+        synced += 1
 
     try:
         await db.commit()

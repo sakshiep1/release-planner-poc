@@ -312,3 +312,33 @@ class TestResetAndDelete:
         db.delete.assert_awaited_with(run)
         db.commit.assert_awaited()
 
+
+class TestDeriveDefaults:
+    """A partial version typed into the form must never pin a bogus branch."""
+
+    def test_partial_version_derives_no_line_fields(self):
+        # Typing "1." mid-keystroke must not produce cert-manager-1. /
+        # stable-v1. — that garbage used to stick on the created run and
+        # made the rebase check query a branch that does not exist (404).
+        for partial in ("1", "1.", "v1.", "abc", ""):
+            out = pipeline.derive_defaults(partial)
+            assert "branch_name" not in out, partial
+            assert "channel" not in out, partial
+
+    def test_minor_only_version_still_derives_the_line(self):
+        # "1.18." / "1.1" carry a real X.Y minor, so the line fields are
+        # valid even though the patch is still being typed.
+        assert pipeline.derive_defaults("1.18.")["branch_name"] == "cert-manager-1.18"
+        assert pipeline.derive_defaults("1.1")["channel"] == "stable-v1.1"
+
+    def test_complete_version_derives_line_fields(self):
+        out = pipeline.derive_defaults("1.19.2")
+        assert out["branch_name"] == "cert-manager-1.19"
+        assert out["channel"] == "stable-v1.19"
+        assert out["previous_version"] == "1.19.1"
+        assert out["replaces_csv"] == "cert-manager-operator.v1.19.1"
+
+    def test_explicit_branch_is_kept(self):
+        out = pipeline.derive_defaults("1.19.2", "cert-manager-1.19")
+        assert out["branch_name"] == "cert-manager-1.19"
+

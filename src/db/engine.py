@@ -61,7 +61,6 @@ async def init_db() -> None:
             ("zstream_runs", "cve_jql", "TEXT", "''"),
             ("zstream_runs", "chaibot_prompt", "TEXT", "''"),
             ("zstream_runs", "cve_buckets_json", "TEXT", "'{}'"),
-            ("zstream_runs", "cve_pr_prompts_json", "TEXT", "'[]'"),
         ]:
             try:
                 await conn.execute(

@@ -9,6 +9,8 @@ import type {
   JiraStatus,
   ZStreamRun,
   ZStreamRunSummary,
+  ZStreamAvailableVersion,
+  ZStreamAvailableVersions,
   ZStreamScriptInfo,
   ZStreamDefaults,
   ZStreamStageLog,
@@ -93,6 +95,11 @@ export const api = {
 
   getZStreamRun: (version: string) =>
     fetchJSON<ZStreamRun>(`${BASE}/zstream/runs/${encodeURIComponent(version)}`),
+
+  getZStreamAvailableVersions: (refresh = false) =>
+    fetchJSON<ZStreamAvailableVersions>(
+      `${BASE}/zstream/available-versions${refresh ? "?refresh=true" : ""}`,
+    ),
 
   getZStreamScripts: () =>
     fetchJSON<ZStreamScriptInfo[]>(`${BASE}/zstream/scripts`),

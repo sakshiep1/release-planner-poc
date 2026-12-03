@@ -1,17 +1,23 @@
 import { useEffect, useState } from "react";
 import { api } from "../services/api";
-import type { ReleaseBranch } from "../types";
+import type { ReleaseBranch, ZStreamAvailableVersion } from "../types";
 import { btnPrimary, inputCls, labelCls } from "./zstreamUi";
 
 /** Stage 0 — collect version metadata and create the pipeline run. */
 export default function CreateRunForm({
   branches,
+  availableVersions = [],
+  initialVersion = "",
   onCreated,
 }: {
   branches: ReleaseBranch[];
+  /** All available CM versions discovered from the operator repo. */
+  availableVersions?: ZStreamAvailableVersion[];
+  /** Version pre-selected in the header dropdown, if any. */
+  initialVersion?: string;
   onCreated: (version: string) => void;
 }) {
-  const [version, setVersion] = useState("");
+  const [version, setVersion] = useState(initialVersion);
   const [branch, setBranch] = useState("");
   const [prevVersion, setPrevVersion] = useState("");
   const [channel, setChannel] = useState("");
@@ -24,25 +30,37 @@ export default function CreateRunForm({
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
-  // Auto-derive channel / replaces / OCP targets from the version.
+  // Fields the user has edited by hand are never overwritten by the
+  // auto-derived defaults; everything else keeps following the version.
+  const [edited, setEdited] = useState<Record<string, boolean>>({});
+  const markEdited = (field: string) => setEdited((e) => ({ ...e, [field]: true }));
+
+  // Auto-derive channel / replaces / OCP targets / branch from the version.
+  // Debounced so typing a version does not capture derivations from partial
+  // versions ("1."), and non-edited fields are re-derived (not fill-once)
+  // so an early bogus derivation can never stick.
   useEffect(() => {
     const v = version.trim();
     if (!v) return;
-    let cancelled = false;
-    api
-      .getZStreamDefaults(v, branch)
-      .then((d) => {
-        if (cancelled) return;
-        setChannel((c) => c || d.channel || "");
-        setReplaces((r) => r || d.replaces_csv || "");
-        setPrevVersion((p) => p || d.previous_version || "");
-        setOcp((o) => o || (d.ocp_versions || []).join(", "));
-        setBranch((b) => b || d.branch_name || "");
-      })
-      .catch(() => {});
+    let stale = false;
+    const timer = setTimeout(() => {
+      api
+        .getZStreamDefaults(v, branch)
+        .then((d) => {
+          if (stale) return;
+          if (!edited.channel) setChannel(d.channel || "");
+          if (!edited.replaces) setReplaces(d.replaces_csv || "");
+          if (!edited.prevVersion) setPrevVersion(d.previous_version || "");
+          if (!edited.ocp) setOcp((d.ocp_versions || []).join(", "));
+          if (!edited.branch) setBranch(d.branch_name || branch);
+        })
+        .catch(() => {});
+    }, 300);
     return () => {
-      cancelled = true;
+      stale = true;
+      clearTimeout(timer);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [version, branch]);
 
   const submit = async () => {
@@ -94,14 +112,37 @@ export default function CreateRunForm({
           <label className={labelCls}>Operator version *</label>
           <input
             className={inputCls}
+            list="cm-available-versions"
             placeholder="1.18.2"
             value={version}
             onChange={(e) => setVersion(e.target.value)}
           />
+          <datalist id="cm-available-versions">
+            {availableVersions.map((v) => (
+              <option key={v.version} value={v.version}>
+                {v.branch}
+                {v.cert_manager_version ? ` · cert-manager ${v.cert_manager_version}` : ""}
+                {v.istio_csr_version ? ` · istio-csr ${v.istio_csr_version}` : ""}
+              </option>
+            ))}
+          </datalist>
+          {availableVersions.length > 0 && (
+            <p className="text-[10px] text-terminal-muted mt-1">
+              Suggestions cover every cert-manager-X.Y branch of the downstream
+              operator repo, with its current operator/operand pins.
+            </p>
+          )}
         </div>
         <div>
           <label className={labelCls}>Release branch *</label>
-          <select className={inputCls} value={branch} onChange={(e) => setBranch(e.target.value)}>
+          <select
+            className={inputCls}
+            value={branch}
+            onChange={(e) => {
+              setBranch(e.target.value);
+              markEdited("branch");
+            }}
+          >
             <option value="">— select —</option>
             {branches.map((b) => (
               <option key={b.name} value={b.name}>
@@ -116,19 +157,32 @@ export default function CreateRunForm({
             className={inputCls}
             placeholder="1.18.1"
             value={prevVersion}
-            onChange={(e) => setPrevVersion(e.target.value)}
+            onChange={(e) => {
+              setPrevVersion(e.target.value);
+              markEdited("prevVersion");
+            }}
           />
         </div>
         <div>
           <label className={labelCls}>Channel</label>
-          <input className={inputCls} value={channel} onChange={(e) => setChannel(e.target.value)} />
+          <input
+            className={inputCls}
+            value={channel}
+            onChange={(e) => {
+              setChannel(e.target.value);
+              markEdited("channel");
+            }}
+          />
         </div>
         <div>
           <label className={labelCls}>Replaces CSV</label>
           <input
             className={inputCls}
             value={replaces}
-            onChange={(e) => setReplaces(e.target.value)}
+            onChange={(e) => {
+              setReplaces(e.target.value);
+              markEdited("replaces");
+            }}
           />
         </div>
         <div>
@@ -142,7 +196,14 @@ export default function CreateRunForm({
         </div>
         <div className="sm:col-span-2">
           <label className={labelCls}>Target OCP versions (comma separated)</label>
-          <input className={inputCls} value={ocp} onChange={(e) => setOcp(e.target.value)} />
+          <input
+            className={inputCls}
+            value={ocp}
+            onChange={(e) => {
+              setOcp(e.target.value);
+              markEdited("ocp");
+            }}
+          />
         </div>
         <div className="sm:col-span-2">
           <label className={labelCls}>Notes</label>

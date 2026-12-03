@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { api } from "./services/api";
@@ -15,6 +15,7 @@ import type {
   ConfigOut,
   JiraStatus,
   ZStreamRunSummary,
+  ZStreamAvailableVersion,
 } from "./types";
 
 // ─── Color helpers ───────────────────────────────────────────
@@ -110,7 +111,7 @@ function BranchSelector({
     <select
       value={selected}
       onChange={(e) => onChange(e.target.value)}
-      title="Branches come from releases.yaml. Set active: true there and click Sync Branches to enable more."
+      title="Branches come from releases.yaml plus every cert-manager-X.Y branch on the operator repo (synced on each load)."
       className="px-3 py-1.5 bg-terminal-surface border border-terminal-border rounded text-sm text-terminal-text hover:border-terminal-accent focus:border-terminal-accent focus:outline-none transition"
     >
       {activeBranches.map((b) => (
@@ -1320,23 +1321,21 @@ export default function App() {
   const [jiraBaseUrl, setJiraBaseUrl] = useState("https://redhat.atlassian.net");
   const [scanProgress, setScanProgress] = useState<ScanProgressMsg | null>(null);
   const [zRuns, setZRuns] = useState<ZStreamRunSummary[]>([]);
+  const [zAvailable, setZAvailable] = useState<ZStreamAvailableVersion[]>([]);
   const [zVersion, setZVersion] = useState<string>("");
   const branchInitialized = useRef(false);
-  const branchSyncInFlight = useRef<Promise<void> | null>(null);
+  // Mirror for loadZRuns (a callback), so it can keep a selected version
+  // that has no automation yet but is a discovered available version.
+  const zAvailableRef = useRef<ZStreamAvailableVersion[]>([]);
+  zAvailableRef.current = zAvailable;
 
   const loadBranches = useCallback(async () => {
     try {
-      let b = await api.getBranches();
-      // Auto-sync branches from config on first load if DB is empty
-      if (b.length === 0) {
-        if (!branchSyncInFlight.current) {
-          branchSyncInFlight.current = api.syncBranches().then(() => undefined).finally(() => {
-            branchSyncInFlight.current = null;
-          });
-        }
-        await branchSyncInFlight.current;
-        b = await api.getBranches();
-      }
+      // Always sync: releases.yaml branches plus every cert-manager-X.Y
+      // branch discovered on the operator repo, so new versions appear
+      // without editing releases.yaml.
+      await api.syncBranches().catch(() => {});
+      const b = await api.getBranches();
       setBranches(b);
       // Only set default branch once — never reset on refresh/poll
       if (!branchInitialized.current) {
@@ -1367,18 +1366,54 @@ export default function App() {
   // Z-stream runs drive the header version selector on that tab.
   const loadZRuns = useCallback((list: ZStreamRunSummary[]) => {
     setZRuns(list);
-    setZVersion((cur) =>
-      cur && list.some((r) => r.version === cur)
-        ? cur
-        : list.length > 0
-          ? list[0].version
-          : "",
-    );
+    setZVersion((cur) => {
+      // Keep the selection when it is an existing run or a discovered
+      // available version (a version with no automation yet).
+      if (
+        cur &&
+        (list.some((r) => r.version === cur) ||
+          zAvailableRef.current.some((v) => v.version === cur))
+      ) {
+        return cur;
+      }
+      return list.length > 0 ? list[0].version : "";
+    });
   }, []);
 
   useEffect(() => {
     api.getZStreamRuns().then(loadZRuns).catch(() => {});
   }, [loadZRuns]);
+
+  // All available CM versions, discovered from the downstream operator repo
+  // (one cert-manager-X.Y branch per line, with its operator/operand pins).
+  useEffect(() => {
+    api
+      .getZStreamAvailableVersions()
+      .then((d) => setZAvailable(d.versions || []))
+      .catch(() => {});
+  }, []);
+
+  // Dropdown entries: discovered available versions plus any existing
+  // automation versions, newest first.
+  const zOptions = useMemo(() => {
+    const byVersion = new Map<string, { branch: string; status?: string }>();
+    zAvailable.forEach((v) => byVersion.set(v.version, { branch: v.branch }));
+    zRuns.forEach((r) =>
+      byVersion.set(r.version, { branch: r.branch_name, status: r.status }),
+    );
+    const cmpSemver = (a: string, b: string) => {
+      const pa = a.split(".").map((n) => parseInt(n, 10) || 0);
+      const pb = b.split(".").map((n) => parseInt(n, 10) || 0);
+      for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+        const d = (pa[i] || 0) - (pb[i] || 0);
+        if (d) return d;
+      }
+      return 0;
+    };
+    return [...byVersion.entries()]
+      .map(([version, meta]) => ({ version, ...meta }))
+      .sort((a, b) => cmpSemver(b.version, a.version));
+  }, [zAvailable, zRuns]);
 
   useEffect(() => {
     loadBranches();
@@ -1430,12 +1465,13 @@ export default function App() {
                 onChange={(e) => setZVersion(e.target.value)}
                 className="px-3 py-1.5 bg-terminal-surface border border-terminal-border rounded text-sm text-terminal-text hover:border-terminal-accent focus:border-terminal-accent focus:outline-none transition"
               >
-                {zRuns.length === 0 && <option value="">No automations</option>}
-                {zRuns.map((r) => (
-                  <option key={r.version} value={r.version}>
-                    v{r.version}
-                    {r.branch_name ? ` · ${r.branch_name}` : ""}
-                    {r.status === "production_complete" ? " · production complete" : ""}
+                {zOptions.length === 0 && <option value="">No automations</option>}
+                {zOptions.map((o) => (
+                  <option key={o.version} value={o.version}>
+                    v{o.version}
+                    {o.branch ? ` · ${o.branch}` : ""}
+                    {o.status === "production_complete" ? " · production complete" : ""}
+                    {!o.status ? " · no automation yet" : ""}
                   </option>
                 ))}
               </select>
@@ -1447,7 +1483,6 @@ export default function App() {
               onChange={setSelectedBranch}
             />
           )}
-          <div className="text-xs text-terminal-muted">CM-1217 POC v5</div>
         </div>
       </header>
 
@@ -1553,6 +1588,7 @@ export default function App() {
                 jiraBaseUrl={jiraBaseUrl}
                 selectedVersion={zVersion}
                 onVersionsChange={loadZRuns}
+                availableVersions={zAvailable}
               />
             )}
           </div>

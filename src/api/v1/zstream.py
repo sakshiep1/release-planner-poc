@@ -21,6 +21,7 @@ from src.schemas.zstream import (
     ReleaseYamlUpdate,
     RunStageRequest,
     StageLogOut,
+    ZStreamAvailableVersionsOut,
     ZStreamRunOut,
     ZStreamRunSummary,
     ZStreamScriptInfo,
@@ -28,6 +29,7 @@ from src.schemas.zstream import (
 )
 from src.services import zstream_pipeline as pipeline
 from src.services.script_runner import script_available
+from src.services.version_discovery import discover_available_versions
 
 logger = logging.getLogger(__name__)
 
@@ -93,7 +95,6 @@ def _run_out(run: ZStreamRun, stages: list[ZStreamStage]) -> ZStreamRunOut:
         cve_jql=run.cve_jql or "",
         chaibot_prompt=run.chaibot_prompt or "",
         cve_buckets=_loads(run.cve_buckets_json, {}),
-        cve_pr_prompts=_loads(run.cve_pr_prompts_json, []),
         notes=run.notes,
         created_at=run.created_at,
         updated_at=run.updated_at,
@@ -186,6 +187,19 @@ async def get_defaults(version: str = "", branch: str = ""):
         "jira_project_key": cfg.jira_tracker.project_key,
         "jira_issue_type": cfg.jira_tracker.issue_type,
     }
+
+
+@router.get("/available-versions", response_model=ZStreamAvailableVersionsOut)
+async def get_available_versions(refresh: bool = False):
+    """Every available CM version, discovered from the downstream operator repo.
+
+    The operator repo (openshift/cert-manager-operator) has one
+    cert-manager-X.Y branch per supported CM line; each branch's Makefile
+    pins the operator bundle version (the z-stream version to automate)
+    plus the cert-manager / istio-csr operand versions. Cached in memory
+    for 10 minutes; ?refresh=true forces a re-fetch.
+    """
+    return await discover_available_versions(force=refresh)
 
 
 @router.get("/runs", response_model=list[ZStreamRunSummary])

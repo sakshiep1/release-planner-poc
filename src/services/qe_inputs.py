@@ -17,10 +17,8 @@ from __future__ import annotations
 
 import logging
 import subprocess
-from io import StringIO
-from pathlib import Path
 
-from ruamel.yaml import YAML
+import yaml
 
 from src.services.release_state import read_state, state_exists, write_state
 
@@ -43,11 +41,6 @@ PROD_REGISTRY_DEFAULT = "registry.redhat.io"
 STAGE_REGISTRY_DEFAULT = "registry.stage.redhat.io"
 BUNDLE_REPO = "cert-manager-operator-bundle"
 
-_yaml = YAML()
-_yaml.preserve_quotes = True
-_yaml.width = 4096
-
-
 def _clean(value) -> str:
     v = "" if value is None else str(value).strip()
     return "" if "<" in v else v  # drop <PLACEHOLDER>/<...> template markers
@@ -57,7 +50,7 @@ def _load(version: str) -> dict:
     text = read_state(version)
     if not text:
         return {}
-    data = _yaml.load(StringIO(text))
+    data = yaml.safe_load(text)
     return data if isinstance(data, dict) else {}
 
 
@@ -194,9 +187,10 @@ def save_qe_inputs(version: str, inputs: dict) -> Path:
         qe["clusters"] = clusters
     data["qe"] = qe
 
-    out = StringIO()
-    _yaml.dump(data, out)
-    return write_state(version, out.getvalue())
+    # PyYAML round-trip: preserves data and key order (not comments). The state
+    # file is dashboard-generated and regenerable, so comment loss is acceptable.
+    text = yaml.safe_dump(data, sort_keys=False, default_flow_style=False, width=4096)
+    return write_state(version, text)
 
 
 def resolve_bundle_digest(version: str) -> str:

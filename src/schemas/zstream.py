@@ -159,3 +159,42 @@ class ZStreamScriptInfo(BaseModel):
     title: str
     path: str = ""
     available: bool = False
+
+
+# ─── QE Validation form ──────────────────────────────────────────
+class QeComponentImage(BaseModel):
+    name: str
+    # prod image (compare "from"); derived from versions.*.current
+    from_image: str = ""
+    # staged image (compare "to"); filled after the ART build
+    to_image: str = ""
+
+
+class QeIndexImage(BaseModel):
+    ocp: str
+    # FBC / staged index image for this OCP version (after ART build)
+    image: str = ""
+
+
+class QeInputs(BaseModel):
+    version: str = ""
+    previous_version: str = ""
+    channel: str = ""
+    catalog_versions: list[str] = []
+    components: list[QeComponentImage] = []
+    # Post-ART-build fields
+    bundle_digest: str = ""
+    staged_index_pullspec: str = ""
+    index_images: list[QeIndexImage] = []
+    state_exists: bool = False
+
+
+class QeResultOut(BaseModel):
+    component: str
+    log: str = ""
+    fixed_cves: list[str] = []
+    exists: bool = False
+
+
+class ResolveDigestOut(BaseModel):
+    bundle_digest: str

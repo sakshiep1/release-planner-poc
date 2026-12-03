@@ -281,6 +281,37 @@ export interface ReleaseYamlOut {
   exists_on_disk: boolean;
 }
 
+// ─── QE Validation form ──────────────────────────────────────────
+export interface QeComponentImage {
+  name: string;
+  from_image: string;
+  to_image: string;
+}
+
+export interface QeIndexImage {
+  ocp: string;
+  image: string;
+}
+
+export interface QeInputs {
+  version: string;
+  previous_version: string;
+  channel: string;
+  catalog_versions: string[];
+  components: QeComponentImage[];
+  bundle_digest: string;
+  staged_index_pullspec: string;
+  index_images: QeIndexImage[];
+  state_exists: boolean;
+}
+
+export interface QeResultOut {
+  component: string;
+  log: string;
+  fixed_cves: string[];
+  exists: boolean;
+}
+
 export interface RebaseInputs {
   upstream_version?: string;
   istio_csr_version?: string;

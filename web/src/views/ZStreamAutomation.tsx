@@ -8,6 +8,7 @@ import type {
 } from "../types";
 import CreateRunForm from "./CreateRunForm";
 import CveSelectionPanel from "./CveSelectionPanel";
+import QeValidationPanel from "./QeValidationPanel";
 import RebaseCheckPanel from "./RebaseCheckPanel";
 import ReleaseYamlPanel from "./ReleaseYamlPanel";
 import VersionBumpPanel from "./VersionBumpPanel";
@@ -555,6 +556,17 @@ export default function ZStreamAutomation({
             />
           ))}
         </div>
+      );
+    }
+
+    if (step === "qe_validation") {
+      return (
+        <QeValidationPanel
+          version={run.version}
+          stages={stagesFor("qe_validation")}
+          liveLogs={logs}
+          onChanged={refresh}
+        />
       );
     }
 

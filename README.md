@@ -126,7 +126,7 @@ Click **Start automation**, enter the operator version (`1.20.2`) and release br
 | 4 · Version Bump | **Open version PR** | `bump-operator-version.sh` (new branch, Makefile/CSV/package bump, tag check, PR) |
 | 5 · ART Prep | run both checks | `check-art-files.sh`, `check-ocp-build-data.sh` |
 | 6–7 · ART handoff / Build & Stage | ask ART to build; mark done | manual |
-| 8 · QE Validation | run | `run-qe.sh` (verify → CVE compare → upgrade → e2e) |
+| 8 · QE Validation | fill the QE form (imported from release-state.yaml + the post-ART-build index images / bundle digest), then run each sub-step | `compare-release-cves.sh` (prod vs staged CVE compare, per component) → `verify-release.sh` (staged-release verify). Upgrade-path + e2e come later; `run-qe.sh` still runs all four from the CLI |
 | 9 · Shipment MR | run | `check-shipment-mr.sh` |
 | 10 · Production | mark done when ART ships | manual |
 

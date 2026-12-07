@@ -52,14 +52,13 @@ branches:
     is_eus: true
     active: true
 
-  # Additional branches (inactive for demo, can be enabled)
   - name: cert-manager-1.17
     ocp_version: "4.16"
     cert_manager_version: "1.17"
     support_start: "2025-06-01"
     support_end: "2027-06-01"
     is_eus: false
-    active: false
+    active: true
 
   - name: cert-manager-1.16
     ocp_version: "4.15"
@@ -67,7 +66,7 @@ branches:
     support_start: "2025-03-01"
     support_end: "2026-09-01"
     is_eus: false
-    active: false
+    active: true
 
 scanner:
   min_cve_year: 2024

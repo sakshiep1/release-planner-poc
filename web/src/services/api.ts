@@ -9,6 +9,8 @@ import type {
   JiraStatus,
   ZStreamRun,
   ZStreamRunSummary,
+  ZStreamAvailableVersion,
+  ZStreamAvailableVersions,
   ZStreamScriptInfo,
   ZStreamDefaults,
   ZStreamStageLog,
@@ -97,6 +99,11 @@ export const api = {
 
   getZStreamRun: (version: string) =>
     fetchJSON<ZStreamRun>(`${BASE}/zstream/runs/${encodeURIComponent(version)}`),
+
+  getZStreamAvailableVersions: (refresh = false) =>
+    fetchJSON<ZStreamAvailableVersions>(
+      `${BASE}/zstream/available-versions${refresh ? "?refresh=true" : ""}`,
+    ),
 
   getZStreamScripts: () =>
     fetchJSON<ZStreamScriptInfo[]>(`${BASE}/zstream/scripts`),
@@ -237,19 +244,6 @@ export const api = {
   },
 
   getZStreamPreflight: () => fetchJSON<ZStreamPreflight>(`${BASE}/zstream/preflight`),
-
-  saveRebaseInputs: async (version: string, inputs: RebaseInputs) => {
-    const res = await fetch(
-      `${BASE}/zstream/runs/${encodeURIComponent(version)}/rebase-inputs`,
-      {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(inputs),
-      },
-    );
-    if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
-    return res.json() as Promise<ZStreamRun>;
-  },
 
   generateReleaseYaml: async (version: string) => {
     const res = await fetch(

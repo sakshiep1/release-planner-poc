@@ -171,13 +171,6 @@ export interface ZStreamStage {
   optional: boolean;
 }
 
-/** One per actionable bucket: the ordered steps an agent follows to raise a PR. */
-export interface ZStreamPrPrompt {
-  bucket: string;
-  title: string;
-  steps: string[];
-}
-
 export interface ZStreamRun {
   id: string;
   version: string;
@@ -199,7 +192,6 @@ export interface ZStreamRun {
   cve_jql: string;
   chaibot_prompt: string;
   cve_buckets: Record<string, string[]>;
-  cve_pr_prompts: ZStreamPrPrompt[];
   notes: string;
   created_at: string;
   updated_at: string;
@@ -212,6 +204,20 @@ export interface ZStreamRunSummary {
   status: string;
   jira_key: string;
   created_at: string;
+}
+
+/** A CM version discovered from the downstream operator repo's branches. */
+export interface ZStreamAvailableVersion {
+  version: string;
+  branch: string;
+  cert_manager_version: string;
+  istio_csr_version: string;
+}
+
+export interface ZStreamAvailableVersions {
+  versions: ZStreamAvailableVersion[];
+  source: string;
+  error: string;
 }
 
 export interface ZStreamScriptInfo {
@@ -351,28 +357,13 @@ export interface RebaseCheckArtifacts {
   rebase_available?: boolean;
 }
 
-/** Structured summary parsed from rebase_automation.sh output. */
-export interface RebaseStepResult {
-  step: string;
-  title: string;
-  status: string;
-  detail: string;
-}
-
-export interface RebaseVersionChange {
-  component: string;
-  from: string;
-  to: string;
-}
-
-export interface RebaseArtifacts {
-  dry_run?: boolean;
-  detected_versions?: Record<string, string>;
-  version_changes?: RebaseVersionChange[];
-  steps?: RebaseStepResult[];
-  planned_changes?: string[];
-  modified_files?: string[];
-  errors?: string[];
+/** Artifact emitted by sync-operand-deps.sh. */
+export interface SyncDepsArtifacts {
+  status?: "up_to_date" | "dry_run" | "committed" | "pushed" | string;
+  module?: string;
+  to?: string;
+  branch?: string;
+  pr_url?: string;
 }
 
 export interface ZStreamToolCheck {

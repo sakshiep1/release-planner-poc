@@ -419,6 +419,53 @@ async def _query_jira_rest(
     return all_issues
 
 
+async def fetch_issue_comments(
+    jira_url: str,
+    api_token: str,
+    email: str,
+    issue_key: str,
+    max_results: int = 200,
+) -> list[dict]:
+    """All comments of one issue via the dedicated comments endpoint.
+
+    GET /rest/api/3/issue/{key}/comment, paginated. Unlike the `comment`
+    field embedded in search responses (which can be truncated), this
+    always returns the full list with author and created metadata.
+    """
+    url = f"{jira_url}/rest/api/3/issue/{issue_key}/comment"
+    auth = (email, api_token)
+    comments: list[dict] = []
+    start_at = 0
+    async with httpx.AsyncClient() as client:
+        while True:
+            resp = await client.get(
+                url,
+                params={"startAt": start_at, "maxResults": 100},
+                auth=auth,
+                timeout=30.0,
+            )
+            if resp.status_code != 200:
+                logger.error(
+                    "Jira comments API returned %d for %s: %s",
+                    resp.status_code,
+                    issue_key,
+                    resp.text[:200],
+                )
+                break
+            data = resp.json()
+            page = [c for c in data.get("comments", []) if isinstance(c, dict)]
+            comments.extend(page)
+            total = data.get("total")
+            start_at += len(page)
+            if (
+                not page
+                or len(comments) >= max_results
+                or (isinstance(total, int) and len(comments) >= total)
+            ):
+                break
+    return comments[:max_results]
+
+
 def build_vulnerability_jql(jira_config: JiraConfig, branch_name: str) -> str:
     """Build per-branch JQL for Vulnerability tickets."""
     jql = jira_config.vulnerability_jql

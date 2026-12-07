@@ -47,13 +47,27 @@ class ZStreamRunOut(BaseModel):
     cve_jql: str = ""
     chaibot_prompt: str = ""
     cve_buckets: dict[str, list[str]] = {}
-    cve_pr_prompts: list[dict[str, Any]] = []
     notes: str = ""
     created_at: datetime
     updated_at: datetime
     stages: list[ZStreamStageOut] = []
 
     model_config = {"from_attributes": True}
+
+
+class ZStreamAvailableVersion(BaseModel):
+    """One CM version discovered from the downstream operator repo."""
+
+    version: str
+    branch: str = ""
+    cert_manager_version: str = ""
+    istio_csr_version: str = ""
+
+
+class ZStreamAvailableVersionsOut(BaseModel):
+    versions: list[ZStreamAvailableVersion] = []
+    source: str = ""
+    error: str = ""
 
 
 class ZStreamRunSummary(BaseModel):
@@ -105,15 +119,6 @@ class CveSelectionUpdate(BaseModel):
     cve_ids: list[str]
     mark_completed: bool = False
     jql: str | None = None
-
-
-class RebaseInputsUpdate(BaseModel):
-    """NEW_*/OLD_* versions passed to rebase_automation.sh."""
-    upstream_version: str | None = None
-    istio_csr_version: str | None = None
-    previous_version: str | None = None
-    previous_upstream_version: str | None = None
-    previous_istio_csr_version: str | None = None
 
 
 class JqlSearchRequest(BaseModel):

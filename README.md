@@ -34,7 +34,7 @@ release-planner-poc/
 | Python 3.10+, Node.js 18+ / npm, `git` | backend, dashboard |
 | `yq` — **mikefarah v4** (`yq --version` must say mikefarah) | every ART script |
 | `jq` | ART scripts |
-| `gh` (GitHub CLI, `gh auth login`) | opens PRs automatically; without it a link is printed |
+| `gh` (GitHub CLI, run `gh auth login` **once**, separately from `config.json`) | required to open PRs automatically (rebase PR, sync-operand-deps PR, version bump PR); without `gh` authenticated, each script prints a compare URL to open the PR by hand instead |
 | `skopeo` + `skopeo login registry.redhat.io` | tag collision check in the version bump |
 | `trivy`, `podman`, `go`, `oc` | QE step only |
 
@@ -59,7 +59,7 @@ cp config.json.template config.json     # git-ignored — never commit it
 | `config.json` key | What to put |
 |-----|-------------|
 | `jira.email`, `jira.api_token` | Red Hat Jira email + Atlassian API token |
-| `zstream.credentials.github_token` | GitHub token (avoids API rate limits) |
+| `zstream.credentials.github_token` | GitHub token for **reads only** — avoids API rate limits on the rebase check and ART file check. It does **not** let any script open a PR; see [GitHub auth](#github-auth-reads-vs-pr-writes) below |
 | `zstream.repo_dirs.cert-manager-operator` | Clone of `openshift/cert-manager-operator` (version PR, ART file check) |
 | `zstream.repo_dirs.jetstack-cert-manager` | Clone of `openshift/jetstack-cert-manager` (Raise rebase PR) |
 | `zstream.repo_dirs.ocp-build-data` | Optional clone of `openshift-eng/ocp-build-data` |
@@ -67,6 +67,20 @@ cp config.json.template config.json     # git-ignored — never commit it
 | `zstream.fork_remote` | Remote name pointing at **your fork** in those clones (default `fork`) |
 | `zstream.go_versions` | Go per branch, e.g. `"cert-manager-1.20": "1.26"` (ocp-build-data `group.yml` → `vars.GO_LATEST`) |
 | `zstream.safe_mode` | `true` = all scripts dry-run (nothing pushed, no PR/Jira); `false` for a real release |
+
+#### GitHub auth: reads vs PR writes
+
+These are two separate, unrelated credentials — setting one does **not** set up the other:
+
+| | `zstream.credentials.github_token` (config.json) | `gh auth login` (machine-wide) |
+|---|---|---|
+| Used for | GitHub **API reads**: the rebase check's version lookups, the ART file check | **Everything that opens a PR**: rebase PR, sync-operand-deps PR, version bump PR |
+| Set via | `config.json` → injected as the `GITHUB_TOKEN` env var by the script runner | `gh auth login` once on the machine running the dashboard/scripts — independent of this repo |
+| Without it | GitHub API calls fall back to unauthenticated rate limits (~60/hr) — the rebase check may show "unknown" | The script still does the merge/edit/commit locally, then **prints a compare URL** to open the PR by hand instead of calling `gh pr create` |
+
+So a fully unattended release (no manual "open this PR" step) needs **both**:
+`zstream.credentials.github_token` set in `config.json` for reads, **and**
+`gh auth login` run once for the account that should open PRs.
 
 In `releases.yaml` set `jira.enabled: true` and `active: true` for your branches.
 
@@ -123,7 +137,7 @@ Click **Start automation**, enter the operator version (`1.20.2`) and release br
 | 1 · Release Tracker | — (created with the run) | optional Jira tracker |
 | 2 · Select & Analyze CVEs | search Jira, tick CVEs, analyze | chai-bot prompt |
 | 3 · release-state.yaml | generate, review, save | writes `automation/releases/cm-X.Y.Z/release-state.yaml` and validates it |
-| 4 · Version Bump | **Open version PR** | `bump-operator-version.sh` (new branch, Makefile/CSV/package bump, tag check, PR) |
+| 4 · Version Bump | *(optional)* **Sync deps** if step 0 rebased an operand, then **Open version PR** | `sync-operand-deps.sh` (new branch, `go get`/`mod tidy`/`mod vendor`, build check, PR) *(optional)*; `bump-operator-version.sh` (new branch, Makefile/CSV/package bump, tag check, PR) |
 | 5 · ART Prep | run both checks | `check-art-files.sh`, `check-ocp-build-data.sh` |
 | 6–7 · ART handoff / Build & Stage | ask ART to build; mark done | manual |
 | 8 · QE Validation | fill the QE form (imported from release-state.yaml + the post-ART-build index images / bundle digest), then run each sub-step | `compare-release-cves.sh` (prod vs staged CVE compare, per component) → `verify-release.sh` (staged-release verify). Upgrade-path + e2e come later; `run-qe.sh` still runs all four from the CLI |
@@ -177,6 +191,20 @@ Configure in `config.json`:
 
 In safe mode the button runs `--dry-run` (previews the merge, opens nothing).
 A real rebase PR marks the CVE analysis for re-check.
+
+### Sync operand deps (step 4, optional)
+
+`rebase-operand.sh` only rebases the operand's **fork**; `bump-operator-version.sh`
+(step 4's "Open version PR") only edits version strings (Makefile, CSVs,
+package file) — neither refreshes the operator's own Go dependency on that
+operand. `sync-operand-deps.sh` is the one step that closes that gap: it runs
+`go get`/`go mod tidy`/`go mod vendor` for the rebased component on a new
+branch off the operator's release branch, verifies the result (including a
+`go build ./...` check), and opens its own PR.
+
+It only shows a target once step 0's rebase check found a same-line patch for
+that component — most CVE-only z-streams never need it. In safe mode it runs
+`--dry-run` (previews the dependency bump, discards it, opens nothing).
 
 ### Jira credentials (`config.json`)
 
@@ -262,9 +290,10 @@ Set `CURSOR_API_KEY` in your shell for Full Analysis. Leave `scanner.cursor_api_
 ## Testing
 
 ```bash
-python -m pytest tests/ -v                         # backend + rebase check
-bash automation/scripts/art/test-rebase-operand.sh # rebase PR script (offline)
-(cd web && npm run build)                          # frontend type-check
+python -m pytest tests/ -v                          # backend + rebase check
+bash automation/scripts/art/test-rebase-operand.sh  # rebase PR script (offline)
+bash automation/scripts/art/test-sync-operand-deps.sh # sync-operand-deps.sh (offline)
+(cd web && npm run build)                           # frontend type-check
 ```
 
 ## Tech Stack

@@ -28,7 +28,7 @@ class ZStreamRun(Base):
     csv_name: Mapped[str] = mapped_column(String(128), default="")
     replaces_csv: Mapped[str] = mapped_column(String(128), default="")
     upstream_version: Mapped[str] = mapped_column(String(32), default="")
-    # Rebase inputs (rebase_automation.sh NEW_*/OLD_* env vars)
+    # Operand version targets for this z-stream (seeded by the rebase check)
     istio_csr_version: Mapped[str] = mapped_column(String(32), default="")
     previous_upstream_version: Mapped[str] = mapped_column(String(32), default="")
     previous_istio_csr_version: Mapped[str] = mapped_column(String(32), default="")
@@ -45,9 +45,9 @@ class ZStreamRun(Base):
     cve_jql: Mapped[str] = mapped_column(Text, default="")
     chaibot_prompt: Mapped[str] = mapped_column(Text, default="")
     # CVE triage output from the zstream-cve-triage skill/LLM: JSON-encoded
-    # {bucket: [cve...]} categorization and the per-bucket PR-raising prompts.
+    # {bucket: [cve...]} categorization and the chai-bot prompt (which carries
+    # the per-bucket PR-raising steps).
     cve_buckets_json: Mapped[str] = mapped_column(Text, default="{}")
-    cve_pr_prompts_json: Mapped[str] = mapped_column(Text, default="[]")
     release_yaml_text: Mapped[str] = mapped_column(Text, default="")
     notes: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(

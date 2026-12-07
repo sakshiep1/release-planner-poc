@@ -36,10 +36,17 @@ class ScannerConfig(BaseModel):
 
 
 class JiraCredentialsConfig(BaseModel):
-    """Jira REST API credentials (env vars override these if set)."""
+    """Jira REST API credentials and settings (env vars override these if set)."""
     url: str = ""
     email: str = ""
     api_token: str = ""
+    # Jira account whose comments carry the chai-bot CVE analysis. The CVE
+    # triage (scripts/analyze_cve_comments.py) reads the latest analysis
+    # comment from this author on each Vulnerability tracker.
+    chaibot_author: str = "ship-help-jira@redhat.com"
+    # Jira project that holds the Vulnerability trackers read by the CVE
+    # triage. Empty = search every project the credentials can see.
+    project_key: str = "CM"
 
 
 class ZStreamCredentials(BaseModel):
@@ -94,24 +101,36 @@ class ZStreamConfig(BaseModel):
 class LLMConfig(BaseModel):
     """LLM used by the CVE triage step (zstream-cve-triage skill).
 
-    `api_key` is intentionally left empty in config.json.template; fill it in the
-    git-ignored config.json (or set the LLM_API_KEY env var). When the key is
-    empty or `enabled` is false, the triage script falls back to a deterministic
-    local bucketing instead of calling the LLM, so the pipeline never breaks.
+    Defaults to Claude via EnMaaS' Anthropic Messages API
+    (https://api.enmaas.devshift.net/v1/messages, x-api-key +
+    anthropic-version headers, llm.max_tokens). Claude answers directly —
+    no runaway hidden reasoning — so the triage output arrives within the
+    budget. Set llm.provider to "openai" (or anything else) to use the
+    OpenAI-compatible /chat/completions format instead, e.g. for GLM.
+
+    `api_key` is intentionally left empty in config.json.template; fill it
+    in the git-ignored config.json (or set LLM_API_KEY / ENMAAS_API_KEY).
+    When the key is empty or `enabled` is false, the triage script falls
+    back to a deterministic local bucketing instead of calling the LLM, so
+    the pipeline never breaks.
     """
 
     enabled: bool = False
-    provider: str = "openai"  # openai-compatible chat/completions API
+    provider: str = "anthropic"  # "anthropic" | anything else = OpenAI-compatible
     api_key: str = ""
-    base_url: str = "https://api.openai.com/v1"
-    model: str = ""
+    base_url: str = "https://api.enmaas.devshift.net/v1"
+    model: str = "claude-sonnet-5-5"
     # Dedicated system prompt + skill the triage LLM is invoked with. Relative
     # paths resolve from the project root.
     system_prompt_path: str = "automation/skills/zstream-cve-triage/system-prompt.md"
     skill_path: str = "automation/skills/zstream-cve-triage/SKILL.md"
     temperature: float = 0.0
-    max_tokens: int = 2000
-    timeout_s: int = 120
+    # Completion budget (sent as max_completion_tokens). GLM-5.3 reasons
+    # first — with 22 CVEs the reasoning alone needs several thousand
+    # tokens, so keep this generous or the answer comes back null
+    # (finish_reason=length).
+    max_tokens: int = 16384
+    timeout_s: int = 600
 
 
 class AppConfig(BaseModel):

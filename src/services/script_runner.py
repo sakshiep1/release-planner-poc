@@ -68,14 +68,9 @@ def script_search_paths(script_key: str) -> list[Path]:
     if candidate.is_absolute():
         return [candidate]
 
-    # ART scripts live in the automation workspace, dashboard-owned helpers in
-    # this project's scripts/, and rebase_automation.sh (PR #445) ships inside
-    # the cert-manager-operator checkout.
-    bases = [automation_root(), _PROJECT_ROOT]
-    operator_repo = cfg.repo_dirs.get("cert-manager-operator")
-    if operator_repo:
-        bases.append(Path(operator_repo).expanduser())
-    return [base / rel for base in bases]
+    # ART scripts live in the automation workspace; dashboard-owned helpers
+    # live in this project's scripts/.
+    return [automation_root() / rel, _PROJECT_ROOT / rel]
 
 
 def resolve_script_path(script_key: str) -> Path | None:
@@ -101,8 +96,8 @@ def mask_secrets(text: str) -> str:
     return text
 
 
-def _build_env(extra: dict[str, str] | None = None) -> dict[str, str]:
-    """Base process env plus z-stream credentials and per-stage variables."""
+def _build_env() -> dict[str, str]:
+    """Base process env plus z-stream credentials."""
     creds = get_settings().zstream.credentials
     env = os.environ.copy()
     mapping = {
@@ -115,9 +110,6 @@ def _build_env(extra: dict[str, str] | None = None) -> dict[str, str]:
     for key, value in mapping.items():
         if value:
             env[key] = value
-    for key, value in (extra or {}).items():
-        if value:
-            env[key] = value
     return env
 
 
@@ -128,8 +120,6 @@ async def run_script(
     sub_key: str = "",
     version: str = "",
     on_line=None,
-    env_extra: dict[str, str] | None = None,
-    cwd: str | None = None,
 ) -> dict:
     """Execute a registered script.
 
@@ -164,15 +154,8 @@ async def run_script(
             lines.append(f"[INFO] Configured path: {rel}")
             lines.append("[INFO] Searched:")
             lines += [f"[INFO]   {p}" for p in script_search_paths(script_key)]
-            if not cfg.repo_dirs.get("cert-manager-operator"):
-                lines.append(
-                    "[INFO] zstream.repo_dirs.cert-manager-operator is empty, "
-                    "so the operator checkout was not searched."
-                )
             lines.append(
-                "[INFO] Fix: set an absolute path in zstream.scripts."
-                f"{script_key}, or point zstream.repo_dirs.cert-manager-operator "
-                "at a checkout that contains it."
+                f"[INFO] Fix: set an absolute path in zstream.scripts.{script_key}."
             )
         msg = "\n".join(lines)
         logger.warning("Script %s not found (configured: %s)", script_key, rel)
@@ -185,10 +168,7 @@ async def run_script(
         cmd = ["bash", str(script_path), *args]
     else:
         cmd = [cfg.python_bin, str(script_path), *args]
-    env_prefix = " ".join(f"{k}={v}" for k, v in sorted((env_extra or {}).items()) if v)
-    header = f"$ {env_prefix + ' ' if env_prefix else ''}" + " ".join(
-        mask_secrets(c) for c in cmd
-    )
+    header = "$ " + " ".join(mask_secrets(c) for c in cmd)
     lines: list[str] = [header]
     artifacts: dict = {}
     await emit(header, "cmd")
@@ -196,8 +176,8 @@ async def run_script(
     try:
         proc = await asyncio.create_subprocess_exec(
             *cmd,
-            cwd=cwd or str(script_path.parent),
-            env=_build_env(env_extra),
+            cwd=str(script_path.parent),
+            env=_build_env(),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
         )

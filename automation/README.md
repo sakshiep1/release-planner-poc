@@ -47,6 +47,8 @@ automation/
         ├── bump-operator-version.sh    # prep: step 2 (Task 3)
         ├── rebase-operand.sh           # operand fork rebase PR (jetstack-cert-manager)
         ├── test-rebase-operand.sh      # offline tests for rebase-operand.sh
+        ├── sync-operand-deps.sh        # optional: refresh operator go.mod/vendor after an operand rebase
+        ├── test-sync-operand-deps.sh   # offline tests for sync-operand-deps.sh
         ├── run-qe.sh                   # QE (Task 4)
         ├── compare-release-cves.sh
         ├── verify-staged-release.sh

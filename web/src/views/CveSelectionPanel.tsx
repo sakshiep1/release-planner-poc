@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../services/api";
-import type { ZStreamRun, ZStreamStage } from "../types";
+import type { JqlCveHit, ZStreamRun, ZStreamStage } from "../types";
 import { btnGhost, btnGreen, btnPrimary, fmtTime, statusBadge } from "./zstreamUi";
 
 const SEV_ORDER: Record<string, number> = {
@@ -62,6 +62,12 @@ export default function CveSelectionPanel({
   const [copied, setCopied] = useState(false);
   const [showLog, setShowLog] = useState(false);
   const [storedLog, setStoredLog] = useState("");
+  // True when the matrix had no rows for this branch and the candidates come
+  // from a live Jira query instead.
+  const [fellBackToJira, setFellBackToJira] = useState(false);
+  // The standard per-branch vulnerability JQL (releases.yaml
+  // jira.vulnerability_jql), with {project_key} already substituted.
+  const [vulnJql, setVulnJql] = useState("");
 
   const running = stage?.status === "running";
 
@@ -69,13 +75,39 @@ export default function CveSelectionPanel({
     setPicked(new Set(run.selected_cve_ids));
   }, [run.version, run.selected_cve_ids]);
 
-  // Load candidates from the Release Planner matrix.
+  // The vulnerability JQL template for the live fallback.
+  useEffect(() => {
+    api
+      .getConfig()
+      .then((cfg) => {
+        const j = (cfg.jira || {}) as { project_key?: string; vulnerability_jql?: string };
+        setVulnJql(
+          (j.vulnerability_jql || "").replace(/\{project_key\}/g, j.project_key || "CM"),
+        );
+      })
+      .catch(() => {});
+  }, []);
+
+  const hitsToCandidates = (results: JqlCveHit[]): Candidate[] =>
+    results.map((r) => ({
+      cve_id: r.cve_id,
+      severity: r.severity,
+      cvss_score: r.cvss_score,
+      jira_key: r.jira_key,
+      detail: r.due_date ? `due ${r.due_date}` : r.affected_image,
+    }));
+
+  // Load candidates from the Release Planner matrix; when the branch has no
+  // scan data yet (e.g. a version the matrix does not cover), fall back to a
+  // live Jira query so the selection is never empty.
   useEffect(() => {
     if (source !== "matrix") return;
+    let cancelled = false;
     setLoading(true);
     api
       .getMatrix(run.branch_name ? [run.branch_name] : undefined)
-      .then((m) =>
+      .then(async (m) => {
+        if (cancelled) return;
         setCandidates(
           m.rows.map((r) => ({
             cve_id: r.cve_id,
@@ -84,11 +116,33 @@ export default function CveSelectionPanel({
             jira_key: r.jira_key || "",
             detail: r.affected_module,
           })),
-        ),
-      )
+        );
+        setFellBackToJira(false);
+        if (m.rows.length === 0 && run.branch_name && vulnJql) {
+          try {
+            const res = await api.searchCvesByJql(
+              vulnJql.replace(/\{branch\}/g, run.branch_name),
+            );
+            if (cancelled) return;
+            if (res.results.length > 0) {
+              setCandidates(hitsToCandidates(res.results));
+              // Live results are the intended scope — preselect them all.
+              setPicked(new Set(res.results.map((r) => r.cve_id)));
+              setFellBackToJira(true);
+            }
+          } catch {
+            /* keep the empty matrix result */
+          }
+        }
+      })
       .catch((e) => setErr(e.message))
-      .finally(() => setLoading(false));
-  }, [source, run.branch_name]);
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [source, run.branch_name, vulnJql]);
 
   // Pull the persisted log when the stage finishes.
   useEffect(() => {
@@ -102,17 +156,10 @@ export default function CveSelectionPanel({
   const runJql = async () => {
     setLoading(true);
     setErr(null);
+    setFellBackToJira(false);
     try {
       const res = await api.searchCvesByJql(jql);
-      setCandidates(
-        res.results.map((r) => ({
-          cve_id: r.cve_id,
-          severity: r.severity,
-          cvss_score: r.cvss_score,
-          jira_key: r.jira_key,
-          detail: r.due_date ? `due ${r.due_date}` : r.affected_image,
-        })),
-      );
+      setCandidates(hitsToCandidates(res.results));
       // JQL results are usually the intended scope — preselect them all.
       setPicked(new Set(res.results.map((r) => r.cve_id)));
     } catch (e: any) {
@@ -170,14 +217,6 @@ export default function CveSelectionPanel({
       setErr(e.message || "Failed to start analysis");
     } finally {
       setBusy(false);
-    }
-  };
-
-  const copyText = async (text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-    } catch {
-      setErr("Clipboard unavailable — select the text and copy manually.");
     }
   };
 
@@ -248,6 +287,15 @@ export default function CveSelectionPanel({
           <button className={btnPrimary} disabled={loading || !jql.trim()} onClick={runJql}>
             {loading ? "Searching…" : "Run JQL"}
           </button>
+        </div>
+      )}
+
+      {fellBackToJira && (
+        <div className="text-[11px] text-terminal-yellow bg-terminal-yellow/10 border border-terminal-yellow/40 rounded px-3 py-2">
+          No scan data for <span className="font-mono">{run.branch_name}</span> yet —
+          showing live Jira Vulnerability results instead (preselected). Run a scan
+          from the CVE Matrix tab for full triage data (fix type, effort,
+          reachability).
         </div>
       )}
 
@@ -389,40 +437,6 @@ export default function CveSelectionPanel({
                   ),
                 )}
               </div>
-            </div>
-          )}
-
-          {/* PR-raising prompts: one per actionable bucket, for a downstream agent */}
-          {run.cve_pr_prompts && run.cve_pr_prompts.length > 0 && (
-            <div className="space-y-2">
-              <h3 className="text-xs font-bold text-terminal-muted uppercase tracking-wider">
-                PR prompts (raise fix PR to main)
-              </h3>
-              {run.cve_pr_prompts.map((pr, i) => (
-                <div
-                  key={`${pr.bucket}-${i}`}
-                  className="bg-terminal-bg border border-terminal-border rounded p-3"
-                >
-                  <div className="flex items-center justify-between gap-2 mb-1">
-                    <span className="text-xs font-bold text-terminal-text">
-                      {pr.title || pr.bucket}
-                    </span>
-                    <button
-                      className={btnGreen}
-                      onClick={() => copyText(pr.steps.join("\n"))}
-                    >
-                      Copy steps
-                    </button>
-                  </div>
-                  <ol className="list-decimal list-inside space-y-0.5 text-[11px] text-terminal-muted font-mono">
-                    {pr.steps.map((s, j) => (
-                      <li key={j} className="whitespace-pre-wrap">
-                        {s}
-                      </li>
-                    ))}
-                  </ol>
-                </div>
-              ))}
             </div>
           )}
 

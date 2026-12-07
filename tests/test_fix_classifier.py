@@ -77,6 +77,12 @@ class TestClassifySingle:
         cve = self._make_cve(fixed_version=None)
         assert classify_single(bcve, cve) == FixType.NEEDS_REVIEW
 
+    def test_jira_only_row_stays_unclassified(self):
+        """Jira-only row (no analysis data): fix type stays empty (None)."""
+        bcve = self._make_bcve(dep_type="unknown", current="")
+        cve = self._make_cve(fixed_version=None)
+        assert classify_single(bcve, cve) is None
+
     def test_indirect_reachable_minor_bump(self):
         """CVE-2026-39821: indirect dep, symbol reachable, v0.38.0 -> v0.55.0 (minor) -> TRIVIAL_BACKPORT."""
         bcve = self._make_bcve(dep_type="indirect", reachable=True, current="v0.38.0")

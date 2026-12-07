@@ -33,6 +33,26 @@ def _minor_key(name_or_version: str) -> tuple[int, int] | None:
     return None
 
 
+def _eol_minor(config) -> tuple[int, int] | None:
+    """Newest (major, minor) among releases.yaml branches past support_end.
+
+    This is the last EOL release version: everything at or below it is
+    retired, and only newer versions are offered in the dropdowns.
+    Returns None when no configured branch is EOL yet (nothing is hidden).
+    """
+    from datetime import date
+
+    today = date.today()
+    minors = [
+        m
+        for bc in config.branches
+        if bc.support_end and bc.support_end < today
+        for m in [_minor_key(bc.name) or _minor_key(bc.cert_manager_version)]
+        if m
+    ]
+    return max(minors) if minors else None
+
+
 @router.get("", response_model=list[BranchOut])
 async def list_branches(db: DBSession):
     result = await db.execute(select(ReleaseBranch).order_by(ReleaseBranch.name))
@@ -74,9 +94,11 @@ async def sync_branches(db: DBSession):
          branch, discovered live, so the dashboard is not limited to the
          versions hardcoded in releases.yaml.
 
-    Every branch is synced as active: ALL cert-manager lines are shown —
-    the matrix, the branch selector and the z-stream flows never hide a
-    version.
+    Only versions NEWER than the last EOL release are kept: releases.yaml
+    says which lines passed their support_end, and every discovered
+    branch at or below that version is dropped (not inserted, and
+    deactivated if it was synced earlier) so the dropdowns only offer
+    post-EOL versions.
     """
     from src.services.version_discovery import discover_available_versions
 
@@ -109,7 +131,10 @@ async def sync_branches(db: DBSession):
             existing.is_eus = bc.is_eus
             existing.active = True
 
-    # Merge the branches discovered on the operator repo.
+    # Merge the branches discovered on the operator repo, but only the
+    # ones newer than the last EOL release (releases.yaml support_end).
+    eol_minor = _eol_minor(config)
+    config_branch_names = {bc.name for bc in config.branches}
     discovered = await discover_available_versions()
     if discovered.get("error"):
         logger.warning("Branch sync: %s", discovered["error"])
@@ -118,9 +143,19 @@ async def sync_branches(db: DBSession):
         minor = _minor_key(name) if name else None
         if not minor:
             continue
+        pre_eol = bool(eol_minor and minor <= eol_minor)
         existing = existing_by_name.get(name)
         if existing is not None:
-            existing.active = True  # every line stays visible
+            if pre_eol and name not in config_branch_names:
+                # Pre-EOL line discovered earlier: retire it.
+                existing.active = False
+            elif name in config_branch_names:
+                pass  # releases.yaml governs config branches (set above)
+            else:
+                existing.active = True  # every post-EOL line stays visible
+            continue
+        if pre_eol:
+            # Pre-EOL line: do not add it at all.
             continue
         branch = ReleaseBranch(
             name=name,

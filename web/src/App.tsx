@@ -12,7 +12,6 @@ import type {
   ReleaseBranch,
   CVEDetailOut,
   ScanRunOut,
-  ConfigOut,
   JiraStatus,
   ZStreamRunSummary,
   ZStreamAvailableVersion,
@@ -93,26 +92,66 @@ function fixTypeBadge(fixType: string | null | undefined) {
   );
 }
 
+/** A branch whose support window (releases.yaml support_end) has ended. */
+function isEolBranch(b: ReleaseBranch): boolean {
+  return !!b.support_end && new Date(b.support_end).getTime() < Date.now();
+}
+
+/** Compare two [major, minor] tuples. */
+function cmpMinor(a: [number, number], b: [number, number]): number {
+  return a[0] - b[0] || a[1] - b[1];
+}
+
+/** Parse 'cert-manager-1.16' / '1.16' / '1.16.2' into [major, minor]. */
+function minorOf(nameOrVersion: string): [number, number] | null {
+  const m = /(\d+)\.(\d+)/.exec(nameOrVersion || "");
+  return m ? [parseInt(m[1], 10), parseInt(m[2], 10)] : null;
+}
+
+/** The newest version whose support window has ended, or null if none. */
+function latestEolMinor(bs: ReleaseBranch[]): [number, number] | null {
+  const minors = bs
+    .filter(isEolBranch)
+    .map((b) => minorOf(b.name) || minorOf(b.cert_manager_version))
+    .filter((m): m is [number, number] => !!m);
+  if (!minors.length) return null;
+  return minors.reduce((a, c) => (cmpMinor(c, a) > 0 ? c : a));
+}
+
 // ─── Branch Single-Select Dropdown ────────────────────────────
 function BranchSelector({
   branches,
   selected,
   onChange,
+  disabled,
+  disabledReason,
 }: {
   branches: ReleaseBranch[];
   selected: string;
   onChange: (name: string) => void;
+  /** Locked while a scan runs — switching mid-scan mixes progress and data. */
+  disabled?: boolean;
+  disabledReason?: string;
 }) {
-  // Active branches first; inactive ones (active: false in releases.yaml) are
-  // listed greyed out so it is clear why they have no data.
-  const activeBranches = branches.filter((b) => b.active);
+  // Only post-EOL versions are passed in (App filters them); inactive ones
+  // are listed greyed out so it is clear why they have no data.
+  const activeBranches = branches.filter((b) => b.active && !isEolBranch(b));
   const inactiveBranches = branches.filter((b) => !b.active);
   return (
     <select
       value={selected}
       onChange={(e) => onChange(e.target.value)}
-      title="Branches come from releases.yaml plus every cert-manager-X.Y branch on the operator repo (synced on each load)."
-      className="px-3 py-1.5 bg-terminal-surface border border-terminal-border rounded text-sm text-terminal-text hover:border-terminal-accent focus:border-terminal-accent focus:outline-none transition"
+      disabled={disabled}
+      title={
+        disabled
+          ? disabledReason
+          : "Only versions newer than the last EOL release (releases.yaml support_end) are listed."
+      }
+      className={`px-3 py-1.5 bg-terminal-surface border rounded text-sm text-terminal-text focus:outline-none transition ${
+        disabled
+          ? "border-terminal-border opacity-50 cursor-not-allowed"
+          : "border-terminal-border hover:border-terminal-accent focus:border-terminal-accent"
+      }`}
     >
       {activeBranches.map((b) => (
         <option key={b.name} value={b.name}>
@@ -165,18 +204,56 @@ function CVEMatrix({
   data,
   jiraBaseUrl,
   onCVEClick,
+  branch,
+  lastScan,
 }: {
   data: MatrixOut | null;
   jiraBaseUrl: string;
   onCVEClick: (cveId: string) => void;
+  /** Selected branch metadata (for the EOL empty state). */
+  branch?: ReleaseBranch | null;
+  /** Latest completed scan of this branch (for the "found nothing" state). */
+  lastScan?: ScanRunOut | null;
 }) {
-  if (!data || data.rows.length === 0)
+  if (!data || data.rows.length === 0) {
+    // EOL branch — Jira has no open tickets for it and plans skip it.
+    if (branch && isEolBranch(branch)) {
+      return (
+        <p className="text-terminal-muted italic">
+          {branch.name} reached end of life on{" "}
+          {new Date(branch.support_end!).toLocaleDateString(undefined, {
+            year: "numeric",
+            month: "short",
+            day: "numeric",
+          })}{" "}
+          — Jira has no open tickets for it and it is excluded from release
+          plans. Select a supported branch in the dropdown above.
+        </p>
+      );
+    }
+    // A scan already ran and found nothing — say so instead of asking the
+    // user to scan again.
+    if (lastScan) {
+      return (
+        <p className="text-terminal-muted italic">
+          Last scan (
+          {new Date(lastScan.started_at).toLocaleString(undefined, {
+            month: "short",
+            day: "numeric",
+            hour: "2-digit",
+            minute: "2-digit",
+          })}
+          ) found no open Vulnerability tickets for this branch in Jira.
+        </p>
+      );
+    }
     return (
       <p className="text-terminal-muted italic">
         No CVE data for this branch yet — click <strong>Analyze Branch</strong> in the
         sidebar to discover its CVEs from Jira.
       </p>
     );
+  }
 
   return (
     <div className="overflow-x-auto">
@@ -554,125 +631,19 @@ function CVEDetailPanel({
   );
 }
 
-// ─── Effort Summary ──────────────────────────────────────────
-function EffortSummary({ data }: { data: EffortSummaryOut | null }) {
-  if (!data) return null;
-  const max = Math.max(...data.branches.map((b) => b.total_effort_days), 1);
-
-  return (
-    <div className="space-y-4">
-      <div className="flex gap-6 text-sm">
-        <div>
-          Total effort:{" "}
-          <span className="font-bold text-terminal-accent">
-            {data.total_effort_days.toFixed(1)} days
-          </span>
-        </div>
-        <div>
-          CVEs:{" "}
-          <span className="font-bold text-terminal-accent">
-            {data.total_cve_count}
-          </span>
-        </div>
-      </div>
-      <div className="space-y-3">
-        {data.branches.map((b) => (
-          <div key={b.branch_name}>
-            <div className="flex justify-between text-sm mb-1">
-              <span className="font-medium">{b.branch_name}</span>
-              <span className="text-terminal-muted">
-                {b.cve_count} CVEs · {b.total_effort_days.toFixed(1)}d
-              </span>
-            </div>
-            <div className="w-full bg-terminal-border/30 rounded-full h-5 flex overflow-hidden">
-              {b.s_count > 0 && (
-                <div
-                  className="bg-blue-600 h-full flex items-center justify-center text-[10px] font-bold"
-                  style={{
-                    width: `${((b.s_count * 3) / (max * 8)) * 100}%`,
-                    minWidth: "20px",
-                  }}
-                  title={`${b.s_count} Small`}
-                >
-                  S:{b.s_count}
-                </div>
-              )}
-              {b.m_count > 0 && (
-                <div
-                  className="bg-cyan-600 h-full flex items-center justify-center text-[10px] font-bold"
-                  style={{
-                    width: `${((b.m_count * 8) / (max * 8)) * 100}%`,
-                    minWidth: "20px",
-                  }}
-                  title={`${b.m_count} Medium`}
-                >
-                  M:{b.m_count}
-                </div>
-              )}
-              {b.l_count > 0 && (
-                <div
-                  className="bg-orange-600 h-full flex items-center justify-center text-[10px] font-bold"
-                  style={{
-                    width: `${((b.l_count * 20) / (max * 8)) * 100}%`,
-                    minWidth: "20px",
-                  }}
-                  title={`${b.l_count} Large`}
-                >
-                  L:{b.l_count}
-                </div>
-              )}
-              {b.xl_count > 0 && (
-                <div
-                  className="bg-red-600 h-full flex items-center justify-center text-[10px] font-bold"
-                  style={{
-                    width: `${((b.xl_count * 28) / (max * 8)) * 100}%`,
-                    minWidth: "20px",
-                  }}
-                  title={`${b.xl_count} XL`}
-                >
-                  XL:{b.xl_count}
-                </div>
-              )}
-            </div>
-          </div>
-        ))}
-      </div>
-      <div className="flex gap-4 text-[11px] text-terminal-muted">
-        <span className="flex items-center gap-1">
-          <span className="w-3 h-3 rounded bg-blue-600 inline-block" /> S
-          (Bump)
-        </span>
-        <span className="flex items-center gap-1">
-          <span className="w-3 h-3 rounded bg-cyan-600 inline-block" /> M
-          (Backport)
-        </span>
-        <span className="flex items-center gap-1">
-          <span className="w-3 h-3 rounded bg-orange-600 inline-block" /> L
-          (Hard BP)
-        </span>
-        <span className="flex items-center gap-1">
-          <span className="w-3 h-3 rounded bg-red-600 inline-block" /> XL
-          (Review)
-        </span>
-      </div>
-    </div>
-  );
-}
-
 // ─── Release Plan Timeline ───────────────────────────────────
 function ReleasePlan({ data, branch }: { data: ReleasePlanOut | null; branch: string }) {
   if (!data)
     return (
       <p className="text-terminal-muted italic">
-        No release plan generated yet — click <strong>Generate Plan</strong> in the sidebar.
+        No release plan yet — it is regenerated automatically whenever data loads.
       </p>
     );
   if (!data.items || data.items.length === 0)
     return (
       <p className="text-terminal-muted italic">
         The latest plan has no items for {branch || "this branch"} (no actionable CVEs
-        when it was generated). Run <strong>Analyze Branch</strong>, then{" "}
-        <strong>Generate Plan</strong>.
+        yet). Run <strong>Analyze Branch</strong> to discover and classify its CVEs.
       </p>
     );
 
@@ -883,59 +854,13 @@ function ScanHistory({ refreshKey }: { refreshKey?: number }) {
   );
 }
 
-// ─── Config View ─────────────────────────────────────────────
-function ConfigView() {
-  const [config, setConfig] = useState<ConfigOut | null>(null);
-  const [open, setOpen] = useState(false);
-
-  useEffect(() => {
-    api.getConfig().then(setConfig).catch(() => {});
-  }, []);
-
-  if (!config) return null;
-
-  return (
-    <div>
-      <button
-        onClick={() => setOpen(!open)}
-        className="text-xs font-bold text-terminal-muted uppercase flex items-center gap-1 hover:text-terminal-accent transition w-full text-left"
-      >
-        <svg className={`w-3 h-3 transition-transform ${open ? "rotate-90" : ""}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
-        </svg>
-        Configuration
-      </button>
-      {open && (
-        <pre className="mt-2 bg-terminal-bg p-3 rounded text-[10px] text-terminal-muted overflow-x-auto max-h-56 overflow-y-auto border border-terminal-border font-mono leading-relaxed">
-          {JSON.stringify(config, null, 2)}
-        </pre>
-      )}
-    </div>
-  );
-}
-
 // ─── Jira Integration Panel ──────────────────────────────────
-function JiraPanel({ onRefresh }: { onRefresh: () => void }) {
+function JiraPanel() {
   const [status, setStatus] = useState<JiraStatus | null>(null);
-  const [loading, setLoading] = useState(false);
 
   useEffect(() => {
     api.getJiraStatus().then(setStatus).catch(() => {});
   }, []);
-
-  const handleDiscover = async () => {
-    setLoading(true);
-    try {
-      await api.triggerJiraDiscover();
-      setTimeout(() => {
-        api.getJiraStatus().then(setStatus).catch(() => {});
-        onRefresh();
-      }, 2000);
-    } catch (e) {
-      console.error(e);
-    }
-    setLoading(false);
-  };
 
   if (!status) return null;
 
@@ -979,15 +904,6 @@ function JiraPanel({ onRefresh }: { onRefresh: () => void }) {
           })}
         </div>
       )}
-
-      <button
-        className="w-full px-3 py-1.5 bg-purple-900/30 border border-purple-500 text-purple-300 text-xs rounded hover:bg-purple-900/40 transition disabled:opacity-40"
-        disabled={loading || !status.enabled}
-        onClick={handleDiscover}
-        title="Light refresh across all active branches: search Jira (rebase stories, GovCloud epics) for CVE IDs and PR links and attach them to CVEs already in the database. Does not add new CVEs — run Analyze Branch first."
-      >
-        {loading ? "Discovering..." : "Discover from Jira"}
-      </button>
     </div>
   );
 }
@@ -1007,7 +923,7 @@ type ScanProgressMsg = {
 const SCAN_STATUS_LABELS: Record<string, string> = {
   jira_discovery: "Discovering CVEs from Jira",
   checking_out: "Checking out branch",
-  analyzing: "Running analyze-cve",
+  analyzing: "Analyzing",
   classifying: "Classifying fix types",
   estimating: "Estimating effort",
 };
@@ -1017,51 +933,42 @@ function scanStatusLabel(status?: string) {
   return SCAN_STATUS_LABELS[status] || status.replace(/_/g, " ");
 }
 
-// ─── SSE Progress Bar ────────────────────────────────────────
-function SSEProgress({
-  onScanComplete,
-  onProgressChange,
-}: {
-  onScanComplete?: () => void;
-  onProgressChange?: (msg: ScanProgressMsg | null) => void;
-}) {
+// ─── SSE scan progress ────────────────────────────────────────
+/**
+ * App-level scan_progress listener. It lives at the App, not in the sidebar,
+ * so it keeps running across tab switches — the branch dropdown stays locked
+ * for the whole scan no matter which tab is open.
+ */
+function useScanProgress(onDone?: () => void) {
   const [msg, setMsg] = useState<ScanProgressMsg | null>(null);
-  const esRef = useRef<EventSource | null>(null);
-  const onCompleteRef = useRef(onScanComplete);
-  const onProgressRef = useRef(onProgressChange);
-  onCompleteRef.current = onScanComplete;
-  onProgressRef.current = onProgressChange;
-
-  useEffect(() => {
-    onProgressRef.current?.(msg);
-  }, [msg]);
+  const onDoneRef = useRef(onDone);
+  onDoneRef.current = onDone;
 
   useEffect(() => {
     const es = new EventSource("/api/v1/events/stream");
-    esRef.current = es;
-    es.addEventListener("scan_progress", (e) => {
+    const handle = (e: MessageEvent) => {
       try {
         const data = JSON.parse(e.data);
         setMsg(data);
         if (data.status === "all_completed" || (data.status === "completed" && data.cves_found !== undefined)) {
           setTimeout(() => {
             setMsg(null);
-            onCompleteRef.current?.();
+            onDoneRef.current?.();
           }, 1500);
         }
       } catch { /* ignore */ }
-    });
-    es.addEventListener("jira_progress", (e) => {
-      try {
-        setMsg(JSON.parse(e.data));
-      } catch { /* ignore */ }
-    });
-    es.onerror = () => {
-      setMsg(null);
     };
+    es.addEventListener("scan_progress", handle);
+    es.addEventListener("jira_progress", handle);
+    es.onerror = () => setMsg(null);
     return () => es.close();
   }, []);
 
+  return msg;
+}
+
+/** Sidebar banner rendering the latest scan_progress message. */
+function ScanProgressBar({ msg }: { msg: ScanProgressMsg | null }) {
   if (!msg) return null;
 
   // Show a completion banner briefly
@@ -1180,7 +1087,8 @@ function AnalysisOverlay({ progress }: { progress: ScanProgressMsg | null }) {
               </div>
             )}
             <p className="text-[10px] text-terminal-muted mt-3">
-              This may take several minutes while each CVE is enriched via analyze-cve.
+              CVEs are fetched from open Jira Vulnerability tickets — this
+              usually only takes a few seconds per branch.
             </p>
           </div>
         </div>
@@ -1192,15 +1100,21 @@ function AnalysisOverlay({ progress }: { progress: ScanProgressMsg | null }) {
 // ─── Sidebar Scan Controls ───────────────────────────────────
 function ScanControls({
   selectedBranch,
+  busy,
+  onScanStart,
+  onScanEnd,
   onRefresh,
-  onProgressChange,
+  progress,
 }: {
   selectedBranch: string;
+  /** True while any scan is running (App-level; survives tab switches). */
+  busy: boolean;
+  onScanStart: (branch: string) => void;
+  onScanEnd: () => void;
   onRefresh: () => void;
-  onProgressChange?: (msg: ScanProgressMsg | null) => void;
+  progress: ScanProgressMsg | null;
 }) {
-  const [analyzing, setAnalyzing] = useState(false);
-  const [actionLoading, setActionLoading] = useState("");
+  const [err, setErr] = useState<string | null>(null);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   // Stop polling on unmount
@@ -1210,36 +1124,39 @@ function ScanControls({
     };
   }, []);
 
+  // The scan finished — stop the refresh polling.
+  useEffect(() => {
+    if (!busy && pollRef.current) {
+      clearInterval(pollRef.current);
+      pollRef.current = null;
+    }
+  }, [busy]);
+
   async function doAnalyze() {
-    if (!selectedBranch) return;
-    setAnalyzing(true);
+    if (!selectedBranch || busy) return;
+    setErr(null);
+    onScanStart(selectedBranch);
     try {
       await api.triggerScan("full", [selectedBranch]);
       let polls = 0;
       pollRef.current = setInterval(() => {
         polls++;
         onRefresh();
-        if (polls > 100 && pollRef.current) {
+        if (polls > 40 && pollRef.current) {
           clearInterval(pollRef.current);
           pollRef.current = null;
-          setAnalyzing(false);
+          // Safety: if no completion event arrived by now, release the UI
+          // lock so the button does not stay stuck on "Analyzing…".
+          onScanEnd();
         }
       }, 3000);
-    } catch (e) {
-      console.error(e);
-      setAnalyzing(false);
-    }
-  }
-
-  async function doAction(name: string, fn: () => Promise<unknown>) {
-    setActionLoading(name);
-    try {
-      await fn();
-      onRefresh();
-    } catch (e) {
+    } catch (e: any) {
+      // Start failed (e.g. 409 — a scan is already running server-side):
+      // release the UI lock so it matches the server state.
+      onScanEnd();
+      setErr(e.message || "Failed to start scan");
       console.error(e);
     }
-    setActionLoading("");
   }
 
   return (
@@ -1254,59 +1171,29 @@ function ScanControls({
         </div>
         <button
           className="w-full px-3 py-2 bg-terminal-green/20 border border-terminal-green text-terminal-green text-xs rounded hover:bg-terminal-green/30 transition disabled:opacity-40"
-          disabled={analyzing || !selectedBranch}
+          disabled={busy || !selectedBranch}
           onClick={doAnalyze}
-          title="Full scan of the selected branch: find open Jira Vulnerability tickets for it, enrich each CVE with analyze-cve (needs CURSOR_API_KEY), then classify the fix type and estimate effort. Results fill the matrix."
+          title="Scan the selected branch: find open Jira Vulnerability tickets for it (severity, CVSS, status), then classify and estimate. Fix types stay empty until filled in later. Only one scan can run at a time."
         >
-          {analyzing ? "Analyzing…" : "Analyze Branch"}
+          {busy ? "Analyzing…" : "Analyze Branch"}
         </button>
         <p className="text-[10px] text-terminal-muted leading-relaxed">
-          Jira discovery → analyze-cve enrichment → classify &amp; estimate
+          Jira discovery → classify &amp; estimate (fix type filled in later)
         </p>
+        <p className="text-[10px] text-terminal-muted leading-relaxed">
+          Branches sync from releases.yaml automatically; the release plan is
+          regenerated whenever data loads.
+        </p>
+        {err && <div className="text-[10px] text-terminal-red">{err}</div>}
       </div>
 
-      {/* Generate section */}
-      <div className="space-y-2">
-        <h3 className="text-[10px] font-bold text-terminal-muted uppercase tracking-wider">
-          Generate
-        </h3>
-        <div className="flex gap-2">
-          <button
-            className="flex-1 px-3 py-1.5 bg-terminal-surface border border-terminal-border text-terminal-text text-xs rounded hover:bg-terminal-border/40 transition disabled:opacity-40"
-            disabled={analyzing || !!actionLoading}
-            onClick={() => doAction("sync", () => api.syncBranches())}
-            title="Copy the branch list (active flag, OCP version, support dates) from releases.yaml into the database. Does not scan anything."
-          >
-            {actionLoading === "sync" ? "Syncing..." : "Sync Branches"}
-          </button>
-          <button
-            className="flex-1 px-3 py-1.5 bg-purple-900/30 border border-purple-500 text-purple-300 text-xs rounded hover:bg-purple-900/40 transition disabled:opacity-40"
-            disabled={analyzing || !!actionLoading}
-            onClick={() => doAction("plan", () => api.generatePlan())}
-            title="Build a release schedule from the CVEs already in the database, using the effort and urgency rules in releases.yaml. Shown on the Release Plan and Report tabs."
-          >
-            {actionLoading === "plan" ? "Generating..." : "Generate Plan"}
-          </button>
-        </div>
-      </div>
-
-      <SSEProgress
-        onProgressChange={onProgressChange}
-        onScanComplete={() => {
-          if (pollRef.current) {
-            clearInterval(pollRef.current);
-            pollRef.current = null;
-          }
-          setAnalyzing(false);
-          onRefresh();
-        }}
-      />
+      <ScanProgressBar msg={progress} />
     </div>
   );
 }
 
 // ─── Main App ────────────────────────────────────────────────
-type Tab = "matrix" | "effort" | "plan" | "report" | "zstream";
+type Tab = "matrix" | "plan" | "report" | "zstream";
 
 export default function App() {
   const [tab, setTab] = useState<Tab>("matrix");
@@ -1319,7 +1206,12 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [scanHistoryKey, setScanHistoryKey] = useState(0);
   const [jiraBaseUrl, setJiraBaseUrl] = useState("https://redhat.atlassian.net");
-  const [scanProgress, setScanProgress] = useState<ScanProgressMsg | null>(null);
+  // Scan lock: armed on the Analyze click (covers the gap before the first
+  // SSE event), held by live scan_progress messages, released on completion.
+  const [scanArmed, setScanArmed] = useState(false);
+  const [seenActiveScan, setSeenActiveScan] = useState(false);
+  const [scanningBranch, setScanningBranch] = useState("");
+  const [scans, setScans] = useState<ScanRunOut[]>([]);
   const [zRuns, setZRuns] = useState<ZStreamRunSummary[]>([]);
   const [zAvailable, setZAvailable] = useState<ZStreamAvailableVersion[]>([]);
   const [zVersion, setZVersion] = useState<string>("");
@@ -1329,17 +1221,44 @@ export default function App() {
   const zAvailableRef = useRef<ZStreamAvailableVersion[]>([]);
   zAvailableRef.current = zAvailable;
 
-  const loadBranches = useCallback(async () => {
+  // The newest version whose support window has ended (releases.yaml
+  // support_end in the past). Dropdowns only offer versions NEWER than it.
+  const eolMinor = useMemo(() => latestEolMinor(branches), [branches]);
+
+  // Branches newer than the EOL version — everything else is removed from
+  // the dropdowns.
+  const visibleBranches = useMemo(() => {
+    if (!eolMinor) return branches;
+    return branches.filter((b) => {
+      const m = minorOf(b.name) || minorOf(b.cert_manager_version);
+      return !!m && cmpMinor(m, eolMinor) > 0;
+    });
+  }, [branches, eolMinor]);
+
+  const loadBranches = useCallback(async (sync = false) => {
     try {
-      // Always sync: releases.yaml branches plus every cert-manager-X.Y
-      // branch discovered on the operator repo, so new versions appear
-      // without editing releases.yaml.
-      await api.syncBranches().catch(() => {});
+      // `sync` runs the full branch sync: releases.yaml branches plus every
+      // cert-manager-X.Y branch discovered on the operator repo, so new
+      // versions appear without editing releases.yaml. GitHub's API is rate
+      // limited (60 req/h unauthenticated), so sync runs once on mount —
+      // never in the 3-second scan polling loop, which only needs to re-read
+      // the branch list.
+      if (sync) await api.syncBranches().catch(() => {});
       const b = await api.getBranches();
       setBranches(b);
-      // Only set default branch once — never reset on refresh/poll
+      // Only set default branch once — never reset on refresh/poll. Prefer a
+      // supported post-EOL branch; older lines have no data and no plan.
       if (!branchInitialized.current) {
-        const first = b.find((br) => br.active);
+        const eol = latestEolMinor(b);
+        const pool = eol
+          ? b.filter((br) => {
+              const m = minorOf(br.name) || minorOf(br.cert_manager_version);
+              return !!m && cmpMinor(m, eol) > 0;
+            })
+          : b;
+        const first =
+          pool.find((br) => br.active && !isEolBranch(br)) ||
+          pool.find((br) => br.active);
         if (first) setSelectedBranch(first.name);
         branchInitialized.current = true;
       }
@@ -1350,14 +1269,20 @@ export default function App() {
     setError(null);
     try {
       const filter = selectedBranch ? [selectedBranch] : undefined;
-      const [m, p, e] = await Promise.all([
+      // The release plan is a cheap pure-DB rebuild — regenerate it on every
+      // load so the Plan/Report tabs always match the current CVE data
+      // (no manual "Generate Plan" button needed).
+      await api.generatePlan().catch(() => {});
+      const [m, p, e, s] = await Promise.all([
         api.getMatrix(filter),
         api.getPlan(filter),
         api.getEffort(filter),
+        api.getScans(),
       ]);
       setMatrix(m);
       setPlan(p);
       setEffort(e);
+      setScans(s);
     } catch (err: any) {
       setError(err.message);
     }
@@ -1410,13 +1335,22 @@ export default function App() {
       }
       return 0;
     };
-    return [...byVersion.entries()]
-      .map(([version, meta]) => ({ version, ...meta }))
-      .sort((a, b) => cmpSemver(b.version, a.version));
-  }, [zAvailable, zRuns]);
+    const rows = [...byVersion.entries()].map(([version, meta]) => ({
+      version,
+      ...meta,
+    }));
+    // Only versions newer than the last EOL release are offered.
+    const filtered = eolMinor
+      ? rows.filter((o) => {
+          const m = minorOf(o.version);
+          return !!m && cmpMinor(m, eolMinor) > 0;
+        })
+      : rows;
+    return filtered.sort((a, b) => cmpSemver(b.version, a.version));
+  }, [zAvailable, zRuns, eolMinor]);
 
   useEffect(() => {
-    loadBranches();
+    loadBranches(true);
     api.getConfig().then((cfg) => {
       const url = (cfg.jira as { url?: string })?.url;
       if (url) setJiraBaseUrl(url);
@@ -1427,15 +1361,65 @@ export default function App() {
     if (selectedBranch) loadData();
   }, [selectedBranch, loadData]);
 
+  // If the selected branch fell outside the post-EOL window (e.g. it was a
+  // pre-EOL line synced earlier), fall back to the newest visible branch.
+  useEffect(() => {
+    if (!branches.length || !selectedBranch) return;
+    if (visibleBranches.some((b) => b.name === selectedBranch)) return;
+    const first =
+      visibleBranches.find((b) => b.active && !isEolBranch(b)) ||
+      visibleBranches.find((b) => b.active);
+    if (first) setSelectedBranch(first.name);
+  }, [branches, visibleBranches, selectedBranch]);
+
   const handleRefresh = useCallback(() => {
     loadBranches();
     loadData();
     setScanHistoryKey((k) => k + 1);
   }, [loadBranches, loadData]);
 
+  // App-level scan progress: the listener survives tab switches (unlike the
+  // sidebar), and a finished scan refreshes the data.
+  const scanProgress = useScanProgress(handleRefresh);
+
+  const scanMessageDone = (m: ScanProgressMsg | null) =>
+    !m || m.status === "all_completed" || (m.status === "completed" && m.cves_found !== undefined);
+
+  // Any non-completion message means a scan is live right now — this also
+  // re-engages the lock after a page refresh mid-scan.
+  useEffect(() => {
+    if (scanProgress && !scanMessageDone(scanProgress)) setSeenActiveScan(true);
+  }, [scanProgress]);
+  // Once an active message has been seen, a completion message releases the
+  // click-armed lock.
+  useEffect(() => {
+    if (scanArmed && seenActiveScan && scanMessageDone(scanProgress)) {
+      setScanArmed(false);
+      setSeenActiveScan(false);
+    }
+  }, [scanArmed, seenActiveScan, scanProgress]);
+  useEffect(() => {
+    if (scanProgress?.branch) setScanningBranch(scanProgress.branch);
+  }, [scanProgress]);
+
+  const scanBusy = scanArmed || (!!scanProgress && !scanMessageDone(scanProgress));
+
+  // Selected branch metadata and its latest completed scan, for the CVE
+  // Matrix empty states (EOL branch / scan found nothing).
+  const selectedBranchObj = useMemo(
+    () => branches.find((b) => b.name === selectedBranch) || null,
+    [branches, selectedBranch],
+  );
+  const lastBranchScan = useMemo(() => {
+    const done = scans.filter(
+      (s) => s.branch_name === selectedBranch && s.status === "completed",
+    );
+    done.sort((a, b) => (a.started_at < b.started_at ? 1 : -1));
+    return done[0] || null;
+  }, [scans, selectedBranch]);
+
   const tabs: { key: Tab; label: string }[] = [
     { key: "matrix", label: "CVE Matrix" },
-    { key: "effort", label: "Effort Summary" },
     { key: "plan", label: "Release Plan" },
     { key: "report", label: "Report" },
     { key: "zstream", label: "Z-Stream Automation" },
@@ -1477,11 +1461,34 @@ export default function App() {
               </select>
             </div>
           ) : (
-            <BranchSelector
-              branches={branches}
-              selected={selectedBranch}
-              onChange={setSelectedBranch}
-            />
+            <div className="flex items-center gap-2">
+              <BranchSelector
+                branches={visibleBranches}
+                selected={selectedBranch}
+                onChange={(name) => {
+                  // Belt-and-braces: the dropdown is disabled while scanning.
+                  if (!scanBusy) setSelectedBranch(name);
+                }}
+                disabled={scanBusy}
+                disabledReason={
+                  scanningBranch
+                    ? `Analysis running for ${scanningBranch} — wait for it to finish`
+                    : "Analysis running — wait for it to finish"
+                }
+              />
+              {scanBusy && (
+                <span
+                  className="flex items-center gap-1 text-[11px] text-terminal-accent"
+                  title="The branch dropdown is locked while a scan runs"
+                >
+                  <svg className="w-3 h-3 animate-spin" fill="none" viewBox="0 0 24 24">
+                    <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                    <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+                  </svg>
+                  {scanningBranch ? scanningBranch.replace("cert-manager-", "") : "analyzing"}
+                </span>
+              )}
+            </div>
           )}
         </div>
       </header>
@@ -1495,8 +1502,14 @@ export default function App() {
           </h2>
           <ScanControls
             selectedBranch={selectedBranch}
+            busy={scanBusy}
+            onScanStart={(branch) => {
+              setScanArmed(true);
+              setScanningBranch(branch);
+            }}
+            onScanEnd={() => setScanArmed(false)}
             onRefresh={handleRefresh}
-            onProgressChange={setScanProgress}
+            progress={scanProgress}
           />
 
           {effort && (
@@ -1527,7 +1540,7 @@ export default function App() {
 
           {/* Jira Integration */}
           <div className="pt-4 border-t border-terminal-border">
-            <JiraPanel onRefresh={handleRefresh} />
+            <JiraPanel />
           </div>
 
           {/* Scan History */}
@@ -1536,11 +1549,6 @@ export default function App() {
               Scan History
             </h3>
             <ScanHistory refreshKey={scanHistoryKey} />
-          </div>
-
-          {/* Config View */}
-          <div className="pt-4 border-t border-terminal-border">
-            <ConfigView />
           </div>
         </aside>
         )}
@@ -1577,9 +1585,14 @@ export default function App() {
 
           <div className="overflow-auto">
             {tab === "matrix" && (
-              <CVEMatrix data={matrix} jiraBaseUrl={jiraBaseUrl} onCVEClick={setSelectedCVE} />
+              <CVEMatrix
+                data={matrix}
+                jiraBaseUrl={jiraBaseUrl}
+                onCVEClick={setSelectedCVE}
+                branch={selectedBranchObj}
+                lastScan={lastBranchScan}
+              />
             )}
-            {tab === "effort" && <EffortSummary data={effort} />}
             {tab === "plan" && <ReleasePlan data={plan} branch={selectedBranch} />}
             {tab === "report" && <ReportView branch={selectedBranch} />}
             {tab === "zstream" && (

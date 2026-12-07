@@ -38,8 +38,8 @@ class JiraConfig(BaseModel):
     govcloud_search: str = 'summary ~ "GovCloud" AND summary ~ "Vulnerability"'
     critical_bugs_search: str = 'priority in (Critical, Blocker) AND issuetype = Bug'
     vulnerability_jql: str = (
-        'project = {project_key} AND issuetype = Vulnerability '
-        'AND summary ~ "{branch}" AND statusCategory != Done '
+        'project = {project_key} AND issuetype IN (Risk, Weakness, Vulnerability) '
+        'AND affectedVersion = "{branch}" AND status != Closed '
         'ORDER BY created DESC'
     )
     project_name: str = "Cert Manager support for Red Hat OpenShift"

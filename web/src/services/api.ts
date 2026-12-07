@@ -66,9 +66,6 @@ export const api = {
 
   getJiraStatus: () => fetchJSON<JiraStatus>(`${BASE}/jira/status`),
 
-  triggerJiraDiscover: () =>
-    fetch(`${BASE}/jira/discover`, { method: "POST" }),
-
   importEvidence: (evidencePath: string, component: string, branchName?: string) =>
     fetch(`${BASE}/scans/import`, {
       method: "POST",
@@ -80,15 +77,26 @@ export const api = {
       }),
     }),
 
-  triggerScan: (scanType: "full" | "analyze" | "jira" = "full", branches?: string[]) =>
-    fetch(`${BASE}/scans/run`, {
+  triggerScan: async (scanType: "full" | "analyze" | "jira" = "full", branches?: string[]) => {
+    const res = await fetch(`${BASE}/scans/run`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         scan_type: scanType,
         branches: branches?.length ? branches : null,
       }),
-    }),
+    });
+    if (!res.ok) {
+      // Surface the backend detail (e.g. "a scan is already running", 409).
+      let detail = `${res.status} ${res.statusText}`;
+      try {
+        const body = await res.json();
+        if (body?.detail) detail = body.detail;
+      } catch { /* not JSON */ }
+      throw new Error(detail);
+    }
+    return res;
+  },
 
   generatePlan: () => fetch(`${BASE}/plan/generate`, { method: "POST" }),
 

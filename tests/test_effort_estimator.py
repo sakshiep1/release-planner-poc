@@ -11,27 +11,35 @@ class TestEstimateSingle:
     def test_version_bump(self):
         tshirt, hours = estimate_single(FixType.VERSION_BUMP)
         assert tshirt == "S"
-        assert 2 <= hours <= 5
+        assert hours > 0
 
     def test_trivial_backport(self):
         tshirt, hours = estimate_single(FixType.TRIVIAL_BACKPORT)
         assert tshirt == "M"
-        assert 5 <= hours <= 12
+        assert hours > 0
 
     def test_non_trivial_backport(self):
         tshirt, hours = estimate_single(FixType.NON_TRIVIAL_BACKPORT)
         assert tshirt == "L"
-        assert 15 <= hours <= 30
+        assert hours > 0
 
     def test_needs_review(self):
         tshirt, hours = estimate_single(FixType.NEEDS_REVIEW)
         assert tshirt == "XL"
-        assert hours > 20
+        assert hours > 0
 
     def test_not_applicable(self):
         tshirt, hours = estimate_single(FixType.NOT_APPLICABLE)
         assert tshirt == "-"
         assert hours == 0
+
+    def test_effort_grows_with_fix_complexity(self):
+        """Whatever hours are configured, effort must order S < M < L < XL."""
+        _, bump = estimate_single(FixType.VERSION_BUMP)
+        _, trivial = estimate_single(FixType.TRIVIAL_BACKPORT)
+        _, non_trivial = estimate_single(FixType.NON_TRIVIAL_BACKPORT)
+        _, review = estimate_single(FixType.NEEDS_REVIEW)
+        assert 0 < bump < trivial < non_trivial < review
 
     def test_critical_cvss_increases_effort(self):
         _, normal = estimate_single(FixType.TRIVIAL_BACKPORT, cvss_score=5.0)

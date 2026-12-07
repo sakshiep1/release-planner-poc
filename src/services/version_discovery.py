@@ -15,6 +15,8 @@ type a version by hand.
 
 Results are cached in memory: the GitHub API is rate limited (60 req/h
 unauthenticated, 5000/h with the GITHUB_TOKEN from zstream.credentials).
+Failures back off for FAIL_BACKOFF_S so a rate-limited API is not retried
+on every dashboard poll.
 """
 from __future__ import annotations
 
@@ -35,8 +37,17 @@ GITHUB_API = "https://api.github.com"
 BRANCH_RE = re.compile(r"^cert-manager-(\d+)\.(\d+)$")
 SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 CACHE_TTL_S = 600
+# After a failure (e.g. 403 rate limit), wait this long before retrying so
+# the polling loop does not hammer a rate-limited API every few seconds.
+FAIL_BACKOFF_S = 300
 
-_cache: dict[str, Any] = {"at": 0.0, "rows": [], "source": "", "error": ""}
+_cache: dict[str, Any] = {
+    "at": 0.0,
+    "rows": [],
+    "source": "",
+    "error": "",
+    "failed_at": 0.0,
+}
 
 
 def _headers() -> dict[str, str]:
@@ -102,6 +113,19 @@ async def discover_available_versions(force: bool = False) -> dict:
     if not force and _cache["rows"] and time.monotonic() - _cache["at"] < CACHE_TTL_S:
         return {"versions": _cache["rows"], "source": _cache["source"], "error": ""}
 
+    # Back off after a recent failure: retrying a rate-limited API on every
+    # dashboard poll only spams the logs without ever succeeding.
+    if (
+        not force
+        and _cache["failed_at"]
+        and time.monotonic() - _cache["failed_at"] < FAIL_BACKOFF_S
+    ):
+        return {
+            "versions": _cache["rows"],
+            "source": _cache["source"],
+            "error": _cache["error"] or "GitHub discovery failed recently — backing off",
+        }
+
     rebase_repos = get_settings().zstream.rebase_repos
     downstreams = sorted(
         {
@@ -137,11 +161,15 @@ async def discover_available_versions(force: bool = False) -> dict:
     except Exception as exc:  # noqa: BLE001 - rate limit / network: degrade gracefully
         error = f"GitHub discovery failed: {exc}"
         logger.warning(error)
+        _cache["failed_at"] = time.monotonic()
+        _cache["error"] = error
         if _cache["rows"]:
             return {"versions": _cache["rows"], "source": _cache["source"], "error": error}
         return {"versions": [], "source": source, "error": error}
 
     rows.sort(key=lambda r: _semver_key(r["version"]), reverse=True)
-    _cache.update({"at": time.monotonic(), "rows": rows, "source": source, "error": ""})
+    _cache.update(
+        {"at": time.monotonic(), "rows": rows, "source": source, "error": "", "failed_at": 0.0}
+    )
     logger.info("Discovered %d available CM version(s) from %s", len(rows), source)
     return {"versions": rows, "source": source, "error": ""}

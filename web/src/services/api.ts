@@ -18,6 +18,10 @@ import type {
   ReleaseYamlOut,
   JqlSearchOut,
   ZStreamPreflight,
+  RebaseInputs,
+  QeInputs,
+  QeResultOut,
+  ResolveCatalogOut,
 } from "../types";
 
 const BASE = "/api/v1";
@@ -266,5 +270,56 @@ export const api = {
     );
     if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
     return res.json() as Promise<ReleaseYamlOut>;
+  },
+
+  // ─── QE Validation form ───────────────────────────────────
+  getQeInputs: (version: string) =>
+    fetchJSON<QeInputs>(
+      `${BASE}/zstream/runs/${encodeURIComponent(version)}/qe-inputs`,
+    ),
+
+  saveQeInputs: async (version: string, inputs: QeInputs): Promise<QeInputs> => {
+    const res = await fetch(
+      `${BASE}/zstream/runs/${encodeURIComponent(version)}/qe-inputs`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(inputs),
+      },
+    );
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new Error(body.detail || `${res.status} ${res.statusText}`);
+    }
+    return res.json();
+  },
+
+  getQeResult: (version: string, component: string) =>
+    fetchJSON<QeResultOut>(
+      `${BASE}/zstream/runs/${encodeURIComponent(version)}/qe-result?component=${encodeURIComponent(component)}`,
+    ),
+
+  resolveQeDigest: async (version: string): Promise<{ bundle_digest: string }> => {
+    const res = await fetch(
+      `${BASE}/zstream/runs/${encodeURIComponent(version)}/qe-inputs/resolve-digest`,
+      { method: "POST" },
+    );
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new Error(body.detail || `${res.status} ${res.statusText}`);
+    }
+    return res.json();
+  },
+
+  resolveQeFromCatalog: async (version: string): Promise<ResolveCatalogOut> => {
+    const res = await fetch(
+      `${BASE}/zstream/runs/${encodeURIComponent(version)}/qe-inputs/resolve-catalog`,
+      { method: "POST" },
+    );
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new Error(body.detail || `${res.status} ${res.statusText}`);
+    }
+    return res.json();
   },
 };

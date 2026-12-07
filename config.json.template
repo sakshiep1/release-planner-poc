@@ -86,6 +86,8 @@
       "art_files": "scripts/art/check-art-files.sh",
       "ocp_build_data": "scripts/art/check-ocp-build-data.sh",
       "qe": "scripts/art/run-qe.sh",
+      "cve_compare": "scripts/art/compare-release-cves.sh",
+      "verify_staged": "scripts/art/verify-release.sh",
       "shipment_mr": "scripts/art/check-shipment-mr.sh",
       "tag_collision": "scripts/tag-collision-check.sh"
     },

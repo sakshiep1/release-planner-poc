@@ -17,8 +17,12 @@ from src.schemas.zstream import (
     JqlSearchOut,
     JqlSearchRequest,
     ManualStageUpdate,
+    QeInputs,
+    QeResultOut,
     ReleaseYamlOut,
     ReleaseYamlUpdate,
+    ResolveCatalogOut,
+    ResolveDigestOut,
     RunStageRequest,
     StageLogOut,
     ZStreamAvailableVersionsOut,
@@ -154,9 +158,10 @@ async def preflight():
         ("jq", "JSON processing"),
         ("git", "repo access"),
         ("gh", "opens the version bump PR (optional)"),
-        ("skopeo", "tag collision check"),
-        ("trivy", "CVE compare"),
+        ("skopeo", "tag collision check + staged bundle digest"),
+        ("trivy", "QE CVE compare (needs >= 0.75)"),
         ("podman", "QE image inspection"),
+        ("go", "QE CVE compare (Go stdlib backport check)"),
     ]
     checks = [
         {"name": n, "purpose": p, "available": shutil.which(n) is not None}
@@ -569,3 +574,69 @@ async def put_release_yaml(db: DBSession, version: str, req: ReleaseYamlUpdate):
         path=str(path),
         exists_on_disk=True,
     )
+
+
+# ─── QE Validation form ──────────────────────────────────────────
+@router.get("/runs/{version}/qe-inputs", response_model=QeInputs)
+async def get_qe_inputs(db: DBSession, version: str):
+    """Prefill the QE form from the run's release-state.yaml."""
+    run = await _require_run(db, version)
+    from src.services import qe_inputs as qe
+
+    return QeInputs(**qe.derive_qe_inputs(run.version))
+
+
+@router.put("/runs/{version}/qe-inputs", response_model=QeInputs)
+async def save_qe_inputs(db: DBSession, version: str, req: QeInputs):
+    """Persist the QE form values back into release-state.yaml."""
+    run = await _require_run(db, version)
+    from src.services import qe_inputs as qe
+
+    try:
+        qe.save_qe_inputs(run.version, req.model_dump())
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except Exception as exc:  # noqa: BLE001 - surface YAML write errors to the UI
+        raise HTTPException(status_code=500, detail=f"Could not save QE inputs: {exc}")
+    return QeInputs(**qe.derive_qe_inputs(run.version))
+
+
+@router.get("/runs/{version}/qe-result", response_model=QeResultOut)
+async def get_qe_result(db: DBSession, version: str, component: str = ""):
+    """Return a component's CVE-compare log, the merged list, or the verify report."""
+    run = await _require_run(db, version)
+    from src.services import qe_inputs as qe
+
+    return QeResultOut(**qe.read_qe_result(run.version, component))
+
+
+@router.post("/runs/{version}/qe-inputs/resolve-digest", response_model=ResolveDigestOut)
+async def resolve_qe_digest(db: DBSession, version: str):
+    """Resolve the staged bundle digest via skopeo (needs skopeo login)."""
+    run = await _require_run(db, version)
+    from src.services import qe_inputs as qe
+
+    try:
+        digest = qe.resolve_bundle_digest(run.version)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+    return ResolveDigestOut(bundle_digest=digest)
+
+
+@router.post(
+    "/runs/{version}/qe-inputs/resolve-catalog", response_model=ResolveCatalogOut
+)
+async def resolve_qe_catalog(db: DBSession, version: str):
+    """Fill the compare "from" (previous prod) images from the FBC catalog.
+
+    Reads the previous version + its component digests from the
+    cert-manager-operator-release checkout (no registry auth needed).
+    """
+    run = await _require_run(db, version)
+    from src.services import qe_inputs as qe
+
+    try:
+        result = qe.resolve_from_catalog(run.version)
+    except (RuntimeError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    return ResolveCatalogOut(**result)

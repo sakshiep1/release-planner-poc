@@ -108,8 +108,20 @@ STAGES: tuple[StageDef, ...] = (
     ),
     StageDef("art_handoff", "Handoff to ART", "manual", 6),
     StageDef("art_stage_builds", "ART Build & Stage", "manual", 7),
-    # run-qe.sh does verify -> CVE compare -> upgrade -> e2e in one pass.
-    StageDef("qe_validation", "QE Validation", "script", 8, script_key="qe"),
+    # QE is split into sequential sub-steps driven by the QE form. CVE compare
+    # must pass before verify unlocks (order-based gating via is_unlocked).
+    # Upgrade-path and e2e are deferred; run-qe.sh still runs all four at once
+    # from the CLI.
+    StageDef(
+        "qe_validation",
+        "QE Validation",
+        "group",
+        8,
+        sub_stages=(
+            ("cve_compare", "1 · Compare CVEs", "cve_compare"),
+            ("verify", "2 · Verify staged release", "verify_staged"),
+        ),
+    ),
     StageDef(
         "shipment_mr", "Shipment MR Check", "script", 9, script_key="shipment_mr"
     ),
@@ -229,17 +241,21 @@ async def get_stages(db: AsyncSession, run_id: str) -> list[ZStreamStage]:
     )
     stages = list(result.scalars().all())
 
-    # Drop stage rows removed from the registry (e.g. cve_analysis was merged
-    # into cve_selection, and the version_bump dry-run/apply steps were
-    # retired with rebase_automation.sh) so old runs don't show orphaned steps.
-    expected_keys = {
+    # Drop stages no longer in the registry so old runs don't show orphaned
+    # steps. This covers both removed stage_keys (e.g. cve_analysis was merged
+    # into cve_selection, and the version_bump dry-run/apply steps were retired
+    # with rebase_automation.sh) and a stage that changed shape — e.g.
+    # qe_validation went from a single script row (sub_key="") to a group with
+    # sub-stages, so the old empty row must go.
+    expected_pairs = {
         (r.stage_key, r.sub_key) for r in stage_rows_for_new_run(run_id)
     }
-    stale = [s for s in stages if (s.stage_key, s.sub_key) not in expected_keys]
+    stale = [s for s in stages if (s.stage_key, s.sub_key) not in expected_pairs]
     for s in stale:
         await db.delete(s)
     if stale:
-        stages = [s for s in stages if (s.stage_key, s.sub_key) in expected_keys]
+        stale_ids = {s.id for s in stale}
+        stages = [s for s in stages if s.id not in stale_ids]
 
     # Backfill stages added to the registry after this run was created, and
     # keep orders in sync so gating stays correct across upgrades.
@@ -510,13 +526,18 @@ def build_script_args(
         args += safe("--dry-run", "--skip-tag-check")
 
     elif key == "qe_validation":
-        release_repo = repo_dirs.get("cert-manager-operator-release")
-        operator = repo_dirs.get("cert-manager-operator")
-        if release_repo:
-            args += ["--release-repo", release_repo]
-        if operator:
-            args += ["--operator-repo", operator]
-        args += safe("--dry-run")
+        # cve_compare and verify are read-only (they pull images and read the
+        # staged registry; nothing is pushed), so they run for real even in
+        # safe mode. compare-release-cves.sh and verify-release.sh are both
+        # --state driven.
+        if sub == "cve_compare":
+            return ["--state", state] + extra
+        if sub == "verify":
+            qe_args = ["--state", state]
+            release_repo = repo_dirs.get("cert-manager-operator-release")
+            if release_repo:
+                qe_args += ["--release-repo", release_repo]
+            return qe_args + extra
 
     elif key == "shipment_mr":
         args += safe("--dry-run")

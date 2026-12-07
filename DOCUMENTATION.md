@@ -366,11 +366,11 @@ For CVEs with **CVSS ≥ 9.0** (Critical severity), the base hours are multiplie
 - Additional testing and verification requirements
 - Potential need for emergency release procedures
 
-Example: A NEEDS_REVIEW CVE with CVSS 9.1 → `28h × 1.2 = 33.6h`
+Example: A NEEDS_REVIEW CVE with CVSS 9.1 → `16h × 1.2 = 19.2h`
 
 #### Testing Overhead Multiplier
 
-All effort totals are multiplied by a **testing overhead factor** (default: **1.5x**) when aggregated at the branch level. This accounts for:
+All effort totals are multiplied by a **testing overhead factor** (default: **1.25x**) when aggregated at the branch level. This accounts for:
 - QE testing time
 - CI/CD pipeline runs
 - Integration and regression testing
@@ -382,15 +382,15 @@ For a branch with N actionable CVEs:
 
 ```
 total_hours = Σ(individual CVE hours)
-total_with_overhead = total_hours × testing_overhead_multiplier (1.5)
+total_with_overhead = total_hours × testing_overhead_multiplier (1.25)
 total_days = total_with_overhead / 8
 ```
 
-Example: A branch with 5 VERSION_BUMPs (5×3=15h) and 2 NEEDS_REVIEW (2×28=56h):
+Example: A branch with 5 VERSION_BUMPs (5×2=10h) and 2 NEEDS_REVIEW (2×16=32h):
 ```
-total_hours = 15 + 56 = 71h
-with overhead = 71 × 1.5 = 106.5h
-person_days = 106.5 / 8 = 13.3 days
+total_hours = 10 + 32 = 42h
+with overhead = 42 × 1.25 = 52.5h
+person_days = 52.5 / 8 = 6.6 days
 ```
 
 ### 3.5 Stage 5: Release Plan Generation
@@ -504,11 +504,11 @@ Understanding which data points are verified facts, computed inferences, or conf
 
 | Data Point | Default Value | Where Configured | Should Be Calibrated By |
 |-----------|--------------|-----------------|------------------------|
-| VERSION_BUMP effort | 3 hours | `releases.yaml` → `effort_defaults.version_bump_hours` | Historical PR merge times |
-| TRIVIAL_BACKPORT effort | 8 hours | `releases.yaml` → `effort_defaults.trivial_backport_hours` | Past backport timelines |
-| NON_TRIVIAL_BACKPORT effort | 20 hours | `releases.yaml` → `effort_defaults.non_trivial_backport_hours` | Major version migration experience |
-| NEEDS_REVIEW effort | 28 hours | `releases.yaml` → `effort_defaults.needs_review_hours` | Worst-case manual assessment |
-| Testing overhead multiplier | 1.5x | `releases.yaml` → `effort_defaults.testing_overhead_multiplier` | QE team capacity ratio |
+| VERSION_BUMP effort | 2 hours | `releases.yaml` → `effort_defaults.version_bump_hours` | Historical PR merge times |
+| TRIVIAL_BACKPORT effort | 4 hours | `releases.yaml` → `effort_defaults.trivial_backport_hours` | Past backport timelines |
+| NON_TRIVIAL_BACKPORT effort | 12 hours | `releases.yaml` → `effort_defaults.non_trivial_backport_hours` | Major version migration experience |
+| NEEDS_REVIEW effort | 16 hours | `releases.yaml` → `effort_defaults.needs_review_hours` | Worst-case manual assessment |
+| Testing overhead multiplier | 1.25x | `releases.yaml` → `effort_defaults.testing_overhead_multiplier` | QE team capacity ratio |
 | Critical CVSS multiplier | 1.2x | Hardcoded in `effort_estimator.py` | Emergency process overhead |
 | Critical SLA days | 14 days | `releases.yaml` → `urgency_rules.critical_cve_days` | Red Hat vulnerability response policy |
 | High SLA days | 28 days | `releases.yaml` → `urgency_rules.high_cve_days` | Red Hat vulnerability response policy |
@@ -800,7 +800,7 @@ Instead of raw markdown tables, an LLM could generate stakeholder-friendly narra
 
 For each CVE, generate a contextual risk assessment:
 
-> "CVE-2026-48050 affects github.com/bassicklabs/arc (CVSS 8.2). Three Jira tickets track this across cert-manager-operator, cert-manager-webhook, and cert-manager-cainjector. However, static analysis shows the vulnerable codepath is only reachable in the webhook component. Recommend fixing webhook first (VERSION_BUMP, ~3h) and deferring operator/cainjector to the next batch."
+> "CVE-2026-48050 affects github.com/bassicklabs/arc (CVSS 8.2). Three Jira tickets track this across cert-manager-operator, cert-manager-webhook, and cert-manager-cainjector. However, static analysis shows the vulnerable codepath is only reachable in the webhook component. Recommend fixing webhook first (VERSION_BUMP, ~2h) and deferring operator/cainjector to the next batch."
 
 #### D. Effort Refinement
 

@@ -131,10 +131,11 @@ def classify_single(
     if risk == "LOW" and not branch_cve.symbol_reachable:
         return FixType.NOT_APPLICABLE
 
-    # No real analysis data at all — leave unclassified
+    # No analysis data at all (Jira-only row: no current/fixed version,
+    # unknown dependency type) — leave unclassified; the fix type is
+    # filled in later.
     if (
-        risk == "UNKNOWN"
-        and not branch_cve.current_version
+        not branch_cve.current_version
         and not cve.fixed_version
         and branch_cve.dependency_type.lower() == "unknown"
     ):

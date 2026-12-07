@@ -17,7 +17,7 @@ jira:
   govcloud_search: 'summary ~ "GovCloud" AND summary ~ "Vulnerability"'
   critical_bugs_search: 'priority in (Critical, Blocker) AND issuetype = Bug'
   # Per-branch JQL: {project_key} and {branch} are substituted at scan time
-  vulnerability_jql: 'project = {project_key} AND issuetype = Vulnerability AND summary ~ "{branch}" AND statusCategory != Done ORDER BY created DESC'
+  vulnerability_jql: 'project = {project_key} AND issuetype IN (Risk, Weakness, Vulnerability) AND affectedVersion = "{branch}" AND status != Closed ORDER BY created DESC'
   # Red Hat Jira custom field mappings (configurable for other projects)
   custom_fields:
     cve_id: customfield_10667
@@ -79,11 +79,11 @@ scanner:
 # NEEDS_REVIEW, i.e. the worst case — run Analyze Branch with analyze-cve to
 # get BUMP/BACKPORT classifications and realistic numbers.
 effort_defaults:
-  version_bump_hours: 3          # S - go.mod bump, no code change
-  trivial_backport_hours: 8      # M - small backport
-  non_trivial_backport_hours: 20 # L - major-version gap / code changes
-  needs_review_hours: 28         # XL - unknown fix path (no fixed version / no analysis)
-  testing_overhead_multiplier: 1.5
+  version_bump_hours: 2          # S - go.mod bump, no code change
+  trivial_backport_hours: 4      # M - small backport
+  non_trivial_backport_hours: 12 # L - major-version gap / code changes
+  needs_review_hours: 16         # XL - unknown fix path (no fixed version / no analysis)
+  testing_overhead_multiplier: 1.25
 
 urgency_rules:
   critical_cve_days: 14

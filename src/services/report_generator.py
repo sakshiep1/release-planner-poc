@@ -115,9 +115,9 @@ async def generate_report(
     )
     if unanalyzed:
         lines.append(
-            f"- ⚠️ {unanalyzed} of {len(actionable_all)} CVE-branch pairs are not analyzed "
-            "yet (no dependency/version data), so they are counted at the worst-case "
-            "NEEDS_REVIEW size. Run **Analyze Branch** with analyze-cve to refine."
+            f"- ⚠️ {unanalyzed} of {len(actionable_all)} CVE-branch pairs have no fix "
+            "type yet (Jira-only data) — they are counted at the worst-case "
+            "NEEDS_REVIEW size until fix types are filled in."
         )
     lines.append("")
 

@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import asyncio
-
 from fastapi import APIRouter, BackgroundTasks, HTTPException
 
 from sqlalchemy import select
@@ -103,33 +101,56 @@ async def import_evidence(db: DBSession, req: ImportRequest):
     return scan
 
 
+# One analysis pipeline at a time. Concurrent scans would interleave
+# scan_progress SSE events (they carry only a branch name, no scan id), so
+# while a scan is running any new trigger is rejected with 409. The flag is
+# checked and set with no await in between — the single-threaded event loop
+# makes that atomic — and the background task always clears it in a finally
+# block.
+_scan_active = False
+
+
 @router.post("/run")
 async def trigger_scan(db: DBSession, req: ScanRequest, background_tasks: BackgroundTasks):
-    """Trigger a branch analysis.
+    """Trigger a branch analysis (Jira-only).
 
-    Scan types:
-    - "full" / "analyze": Jira Vulnerability discovery + analyze-cve enrichment
-    - "jira": Jira discovery only (CLI; no analyze-cve)
+    All scan types run Jira Vulnerability discovery — CVEs come from open
+    Jira tickets; there is no analyze-cve / Cursor SDK enrichment. Fix
+    types stay empty until they are filled in later.
+
+    Returns 409 if another scan is already running.
     """
+    global _scan_active
     scan_type = req.scan_type or "full"
     if scan_type == "analyze":
         scan_type = "full"
     skip = False
     branch_filter = req.branches or ([req.branch_name] if req.branch_name else None)
 
+    if _scan_active:
+        raise HTTPException(
+            status_code=409,
+            detail="A scan is already running — wait for it to finish before starting another.",
+        )
+    _scan_active = True
+
     async def _do_scan():
-        factory = get_session_factory()
-        async with factory() as session:
-            from src.services.cve_analyzer import analyze_all_branches
-            await analyze_all_branches(
-                session, skip_analysis=skip,
-                branch_filter=branch_filter, scan_type=scan_type,
-            )
+        global _scan_active
+        try:
+            factory = get_session_factory()
+            async with factory() as session:
+                from src.services.cve_analyzer import analyze_all_branches
+                await analyze_all_branches(
+                    session, skip_analysis=skip,
+                    branch_filter=branch_filter, scan_type=scan_type,
+                )
+        finally:
+            _scan_active = False
 
     background_tasks.add_task(_do_scan)
     mode_labels = {
         "jira": "Jira Vulnerability discovery",
-        "full": "Jira + analyze-cve",
+        "full": "Jira Vulnerability discovery",
     }
     mode = mode_labels.get(scan_type, scan_type)
     scope = f"branches={branch_filter}" if branch_filter else "all active branches"

@@ -312,6 +312,13 @@ export interface QeResultOut {
   exists: boolean;
 }
 
+export interface ResolveCatalogOut {
+  previous_version: string;
+  components: { name: string; from_image: string }[];
+  source_catalog: string;
+  warnings: string[];
+}
+
 export interface RebaseInputs {
   upstream_version?: string;
   istio_csr_version?: string;

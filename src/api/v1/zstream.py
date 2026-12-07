@@ -22,6 +22,7 @@ from src.schemas.zstream import (
     QeResultOut,
     ReleaseYamlOut,
     ReleaseYamlUpdate,
+    ResolveCatalogOut,
     ResolveDigestOut,
     RunStageRequest,
     StageLogOut,
@@ -628,3 +629,22 @@ async def resolve_qe_digest(db: DBSession, version: str):
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc))
     return ResolveDigestOut(bundle_digest=digest)
+
+
+@router.post(
+    "/runs/{version}/qe-inputs/resolve-catalog", response_model=ResolveCatalogOut
+)
+async def resolve_qe_catalog(db: DBSession, version: str):
+    """Fill the compare "from" (previous prod) images from the FBC catalog.
+
+    Reads the previous version + its component digests from the
+    cert-manager-operator-release checkout (no registry auth needed).
+    """
+    run = await _require_run(db, version)
+    from src.services import qe_inputs as qe
+
+    try:
+        result = qe.resolve_from_catalog(run.version)
+    except (RuntimeError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    return ResolveCatalogOut(**result)

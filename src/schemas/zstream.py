@@ -198,3 +198,18 @@ class QeResultOut(BaseModel):
 
 class ResolveDigestOut(BaseModel):
     bundle_digest: str
+
+
+class ResolveCatalogComponent(BaseModel):
+    name: str
+    from_image: str = ""
+
+
+class ResolveCatalogOut(BaseModel):
+    # previous (prod) version read from channel.yaml
+    previous_version: str = ""
+    # per-component "from" (previous prod) images read from that version's bundle
+    components: list[ResolveCatalogComponent] = []
+    # which catalog dir the bundle was read from (e.g. v4.18)
+    source_catalog: str = ""
+    warnings: list[str] = []

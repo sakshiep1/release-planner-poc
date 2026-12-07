@@ -25,6 +25,8 @@ export default function QeValidationPanel({
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [resolving, setResolving] = useState(false);
+  const [resolvingCat, setResolvingCat] = useState(false);
+  const [catNote, setCatNote] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [viewer, setViewer] = useState<{ title: string; result: string } | null>(null);
@@ -112,6 +114,39 @@ export default function QeValidationPanel({
       setErr(e.message || "Failed to save QE inputs");
     } finally {
       setSaving(false);
+    }
+  };
+
+  const resolveFromCatalog = async () => {
+    setResolvingCat(true);
+    setErr(null);
+    setCatNote(null);
+    try {
+      const r = await api.resolveQeFromCatalog(version);
+      const byName = new Map(r.components.map((c) => [c.name, c.from_image]));
+      setInputs((cur) =>
+        cur
+          ? {
+              ...cur,
+              previous_version: r.previous_version || cur.previous_version,
+              components: cur.components.map((c) =>
+                byName.get(c.name)
+                  ? { ...c, from_image: byName.get(c.name) as string }
+                  : c,
+              ),
+            }
+          : cur,
+      );
+      const filled = r.components.filter((c) => c.from_image).length;
+      setCatNote(
+        `Filled ${filled}/${r.components.length} “from” images from ` +
+          `bundle-v${r.previous_version}.yaml (${r.source_catalog}).` +
+          (r.warnings.length ? ` ⚠ ${r.warnings.join("; ")}` : ""),
+      );
+    } catch (e: any) {
+      setErr(e.message || "Failed to resolve from catalog");
+    } finally {
+      setResolvingCat(false);
     }
   };
 
@@ -222,24 +257,45 @@ export default function QeValidationPanel({
             </div>
           </div>
 
-          {/* Component images — prod (from) imported, staged (to) after ART build */}
+          {/* Component images — prod (from) from catalog, new (to) = ART/Konflux digests */}
           <div className="space-y-2">
-            <h3 className="text-[11px] font-bold text-terminal-muted uppercase tracking-wider">
-              Component images (CVE compare)
-            </h3>
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <h3 className="text-[11px] font-bold text-terminal-muted uppercase tracking-wider">
+                Component images (CVE compare)
+              </h3>
+              <button
+                className={btnGhost}
+                disabled={resolvingCat}
+                onClick={resolveFromCatalog}
+                title="Read the previous version + its component digests from the release-repo catalog (no registry login needed)"
+              >
+                {resolvingCat ? "Resolving…" : "Resolve “from” from catalog"}
+              </button>
+            </div>
+            <p className="text-[10px] text-terminal-muted">
+              <strong>from</strong> = previous prod image (click <em>Resolve “from” from
+              catalog</em> to fill from <span className="font-mono">bundle-v&lt;prev&gt;.yaml</span>).{" "}
+              <strong>to</strong> = your new build — paste the Konflux{" "}
+              <span className="font-mono">art-images@sha256:…</span> digest for each component.
+            </p>
+            {catNote && (
+              <div className="bg-terminal-green/10 border border-terminal-green/40 text-terminal-green px-3 py-2 rounded text-[11px]">
+                {catNote}
+              </div>
+            )}
             <div className="space-y-2">
               {inputs.components.map((c) => (
                 <div key={c.name} className="grid grid-cols-1 lg:grid-cols-[180px_1fr_1fr] gap-2 items-center">
                   <span className="text-xs font-mono text-terminal-text">{c.name}</span>
                   <input
                     className={`${inputCls} text-[11px] font-mono`}
-                    placeholder="prod image (from)"
+                    placeholder="prod image (from) — previous version"
                     value={c.from_image}
                     onChange={(e) => setComponentFrom(c.name, e.target.value)}
                   />
                   <input
                     className={`${inputCls} text-[11px] font-mono`}
-                    placeholder="staged image (to) — after ART build"
+                    placeholder="new image (to) — Konflux art-images@sha256:…"
                     value={c.to_image}
                     onChange={(e) => setComponentTo(c.name, e.target.value)}
                   />

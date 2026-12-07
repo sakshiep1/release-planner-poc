@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 import subprocess
+from pathlib import Path
 
 import yaml
 
@@ -217,6 +218,223 @@ def resolve_bundle_digest(version: str) -> str:
     if not digest.startswith("sha256:"):
         raise RuntimeError(f"unexpected skopeo output: {digest[:120]}")
     return digest
+
+
+# --- Resolve "from" (previous prod) images from the FBC catalog -------------
+#
+# For a real release, ART gives you the *new* staged/Konflux digests (the compare
+# "to" side). The *previous* prod digests (the "from" side) are not on the ART
+# dashboard — they live in the FBC catalog bundle of the previous version, inside
+# the cert-manager-operator-release checkout. This reads them straight from there
+# so the user never hand-types a prod digest (the MANIFEST_UNKNOWN class of bug).
+
+OPERATOR_PKG = "openshift-cert-manager-operator"
+
+
+def _release_repo_dir() -> str:
+    """Configured cert-manager-operator-release checkout path (may be empty)."""
+    from src.core.config import get_settings
+
+    repo_dirs = get_settings().zstream.repo_dirs or {}
+    return _clean(repo_dirs.get("cert-manager-operator-release"))
+
+
+def _catalog_pkg_dir(repo: Path, catalog_ver: str) -> Path:
+    return repo / "catalogs" / catalog_ver / "catalog" / OPERATOR_PKG
+
+
+def _parse_repo_digest(image: str) -> tuple[str, str]:
+    """`registry/ns/<repo>:tag@sha256:...` or `.../<repo>@sha256:...` -> (repo, digest)."""
+    if not image or "@" not in image:
+        return "", ""
+    ref, digest = image.split("@", 1)
+    last = ref.rsplit("/", 1)[-1]  # <repo>:tag or <repo>
+    repo = last.split(":", 1)[0]
+    return repo, digest  # digest keeps its "sha256:" prefix
+
+
+def _ver_tuple(v: str) -> tuple[int, ...]:
+    """'1.19.2' -> (1, 19, 2); leading numeric part of each dotted field."""
+    out: list[int] = []
+    for part in str(v).lstrip("v").split("."):
+        num = ""
+        for ch in part:
+            if ch.isdigit():
+                num += ch
+            else:
+                break
+        out.append(int(num) if num else 0)
+    return tuple(out)
+
+
+def _previous_from_channel(
+    repo: Path, catalog_versions: list[str], channel: str, new_version: str
+) -> str:
+    """Highest channel entry strictly below new_version (same X.Y minor preferred).
+
+    Uses version ordering rather than entry.replaces: for z-streams the catalog
+    may point replaces at the prior minor's last release (e.g. all 1.19.z
+    replace 1.18.1) and chain the in-minor upgrade via skips, so replaces is not
+    the immediately-preceding z-stream.
+    """
+    new_t = _ver_tuple(new_version)
+    new_minor = new_t[:2]
+    prefix = "cert-manager-operator.v"
+
+    def collect(require_channel: bool) -> tuple[list, list]:
+        same_minor: list[tuple] = []
+        older: list[tuple] = []
+        for cat in catalog_versions:
+            cfile = _catalog_pkg_dir(repo, cat) / "channel.yaml"
+            if not cfile.is_file():
+                continue
+            try:
+                docs = list(yaml.safe_load_all(cfile.read_text()))
+            except yaml.YAMLError:
+                continue
+            for doc in docs:
+                if not isinstance(doc, dict):
+                    continue
+                if require_channel and channel and doc.get("name") != channel:
+                    continue
+                for entry in doc.get("entries") or []:
+                    name = entry.get("name") if isinstance(entry, dict) else None
+                    if not name or not name.startswith(prefix):
+                        continue
+                    ver = name[len(prefix):]
+                    vt = _ver_tuple(ver)
+                    if vt >= new_t:
+                        continue
+                    older.append((vt, ver))
+                    if vt[:2] == new_minor:
+                        same_minor.append((vt, ver))
+        return same_minor, older
+
+    same_minor, older = collect(require_channel=True)
+    if not same_minor and not older:
+        same_minor, older = collect(require_channel=False)
+    pool = same_minor or older
+    return max(pool)[1] if pool else ""
+
+
+def _read_bundle(repo: Path, catalog_versions: list[str], ver: str) -> tuple[dict, str]:
+    for cat in catalog_versions:
+        bf = _catalog_pkg_dir(repo, cat) / f"bundle-v{ver}.yaml"
+        if bf.is_file():
+            try:
+                doc = yaml.safe_load(bf.read_text())
+            except yaml.YAMLError:
+                continue
+            if isinstance(doc, dict):
+                return doc, cat
+    return {}, ""
+
+
+def _component_digests(bundle: dict) -> dict[str, str]:
+    """{repo: digest} from relatedImages (matched by repo, names are unreliable)."""
+    out: dict[str, str] = {}
+    for ri in bundle.get("relatedImages") or []:
+        if not isinstance(ri, dict):
+            continue
+        repo, digest = _parse_repo_digest(_clean(ri.get("image")))
+        if repo and digest and repo not in out:
+            out[repo] = digest
+    return out
+
+
+def resolve_from_catalog(version: str) -> dict:
+    """Fill each component's compare "from" (previous prod) image from the catalog.
+
+    Reads the previous version from channel.yaml and that version's bundle
+    relatedImages from the configured cert-manager-operator-release checkout.
+    Checkout the branch holding the catalogs (main for released versions; the
+    catalog PR branch for an in-flight release).
+    """
+    data = _load(version)
+    versions = data.get("versions") if isinstance(data.get("versions"), dict) else {}
+    new_version = (
+        _clean(_dig(versions, "cert-manager-operator", "new")).lstrip("v")
+        or version.lstrip("v")
+    )
+    fallback_prev = _clean(_dig(versions, "cert-manager-operator", "current")).lstrip("v")
+
+    qe = data.get("qe") if isinstance(data.get("qe"), dict) else {}
+    channel = _clean(qe.get("channel"))
+    if not channel:
+        channels = data.get("channels") or []
+        if isinstance(channels, list) and channels:
+            channel = _clean(channels[0])
+
+    catalogs = data.get("catalog_versions") or []
+    if isinstance(catalogs, str):
+        catalogs = [c.strip() for c in catalogs.split(",") if c.strip()]
+    catalog_versions = [str(c) for c in catalogs]
+
+    repo_str = _release_repo_dir()
+    if not repo_str:
+        raise RuntimeError(
+            "cert-manager-operator-release path is not set in config.json "
+            "(zstream.repo_dirs.cert-manager-operator-release)"
+        )
+    repo = Path(repo_str)
+    if not repo.is_dir():
+        raise RuntimeError(f"release repo path does not exist: {repo_str}")
+    if not catalog_versions:
+        raise RuntimeError("no catalog_versions in release-state.yaml to read from")
+
+    warnings: list[str] = []
+    # Prefer the previous z-stream the state already recorded (set during the
+    # version bump); cross-check against the catalog's highest older entry.
+    state_prev = fallback_prev
+    channel_prev = _previous_from_channel(repo, catalog_versions, channel, new_version)
+
+    # Use the first candidate that actually has a bundle file in the checkout.
+    prev, bundle, source_cat = "", {}, ""
+    seen: list[str] = []
+    for cand in (state_prev, channel_prev):
+        if not cand or cand in seen:
+            continue
+        seen.append(cand)
+        doc, cat = _read_bundle(repo, catalog_versions, cand)
+        if doc:
+            prev, bundle, source_cat = cand, doc, cat
+            break
+
+    if not prev:
+        hint = state_prev or channel_prev
+        if hint:
+            raise RuntimeError(
+                f"bundle-v{hint}.yaml not found in {repo_str}/catalogs/<ver>/catalog/"
+                f"{OPERATOR_PKG}/ — check out the branch that has the catalogs"
+            )
+        raise RuntimeError(
+            "could not determine the previous version: no "
+            "versions.cert-manager-operator.current and no older channel.yaml entry"
+        )
+
+    if channel_prev and state_prev and channel_prev != state_prev:
+        warnings.append(
+            f"state's previous (v{state_prev}) differs from the catalog's highest "
+            f"older entry (v{channel_prev}); used v{prev}"
+        )
+
+    digests = _component_digests(bundle)
+    components = []
+    for name, repo_name, _vkey in COMPONENTS:
+        digest = digests.get(repo_name)
+        if digest:
+            from_image = f"{PROD_REGISTRY_DEFAULT}/cert-manager/{repo_name}@{digest}"
+        else:
+            from_image = ""
+            warnings.append(f"{name}: no {repo_name} image in bundle-v{prev}.yaml")
+        components.append({"name": name, "from_image": from_image})
+
+    return {
+        "previous_version": prev,
+        "components": components,
+        "source_catalog": source_cat,
+        "warnings": warnings,
+    }
 
 
 def read_qe_result(version: str, component: str) -> dict:

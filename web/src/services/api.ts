@@ -13,6 +13,7 @@ import type {
   ZStreamAvailableVersions,
   ZStreamScriptInfo,
   ZStreamDefaults,
+  ZStreamPrefill,
   ZStreamStageLog,
   CreateZStreamRunRequest,
   ReleaseYamlOut,
@@ -121,6 +122,11 @@ export const api = {
     if (branch) params.set("branch", branch);
     return fetchJSON<ZStreamDefaults>(`${BASE}/zstream/defaults?${params}`);
   },
+
+  getZStreamPrefill: (version: string) =>
+    fetchJSON<ZStreamPrefill>(
+      `${BASE}/zstream/prefill?version=${encodeURIComponent(version)}`,
+    ),
 
   createZStreamRun: async (req: CreateZStreamRunRequest): Promise<ZStreamRun> => {
     const res = await fetch(`${BASE}/zstream/runs`, {

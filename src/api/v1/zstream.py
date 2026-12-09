@@ -30,10 +30,11 @@ from src.schemas.zstream import (
     ZStreamRunSummary,
     ZStreamScriptInfo,
     ZStreamStageOut,
+    ZStreamPrefillOut,
 )
 from src.services import zstream_pipeline as pipeline
 from src.services.script_runner import script_available
-from src.services.version_discovery import discover_available_versions
+from src.services.version_discovery import discover_available_versions, prefill_for_version
 
 logger = logging.getLogger(__name__)
 
@@ -188,10 +189,26 @@ async def get_defaults(version: str = "", branch: str = ""):
     derived = pipeline.derive_defaults(version, branch) if version else {}
     return {
         **derived,
-        "ocp_versions": cfg.default_ocp_versions,
+        "ocp_versions": [],
         "jira_project_key": cfg.jira_tracker.project_key,
         "jira_issue_type": cfg.jira_tracker.issue_type,
     }
+
+
+@router.get("/prefill", response_model=ZStreamPrefillOut)
+async def prefill_fields(version: str):
+    """Every Stage-0 field for a version, fetched from the real repos.
+
+    Operand pins and the CSV upgrade edge come from the operator repo's
+    cert-manager-X.Y branch; OCP target versions and the Go toolchain from
+    ocp-build-data's group.yml on the same-named branch — the same values
+    check-ocp-build-data.sh compares the generated state file against, so
+    what the form shows is what ART has.
+    """
+    if not version.strip():
+        raise HTTPException(status_code=400, detail="version is required")
+    data = await prefill_for_version(version.strip())
+    return ZStreamPrefillOut(version=version.strip(), **data)
 
 
 @router.get("/available-versions", response_model=ZStreamAvailableVersionsOut)
@@ -232,21 +249,52 @@ async def create_run(db: DBSession, req: CreateRunRequest):
         raise HTTPException(status_code=400, detail="version is required")
 
     cfg = get_settings().zstream
+    # Layered fill: what the request carries, then live repo data, then the
+    # naming-convention derivations — so a version-only POST creates a fully
+    # populated run.
     derived = pipeline.derive_defaults(version, req.branch_name)
+    prefill: dict = {}
+    try:
+        prefill = await prefill_for_version(version)
+    except Exception as exc:  # noqa: BLE001 - prefill is best-effort
+        logger.warning("Prefill for %s failed: %s", version, exc)
+
+    # A group with no ocp-build-data cannot be automated — the ART scripts
+    # compare against group.yml. Refuse unless OCP versions are given by
+    # hand (the form flags this before submit; this guards API callers).
+    if prefill.get("obd_missing") and not req.ocp_versions:
+        minor = version.strip().lstrip("v").rsplit(".", 1)[0]
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"cert-manager-{minor} needs to be onboarded with ART — no "
+                f"ocp-build-data group.yml / OCP_TARGET_VERSIONS for it. "
+                f"Provide target OCP versions to create the run anyway."
+            ),
+        )
+
+    def _pick(field: str, req_value: str | list | None):
+        if field == "ocp_versions":
+            return req_value or prefill.get("ocp_versions") or []
+        if req_value:
+            return req_value
+        return prefill.get(field, "") or derived.get(field, "")
+
     data = {
         "version": version,
-        "branch_name": req.branch_name or derived.get("branch_name", ""),
-        "previous_version": req.previous_version or derived.get("previous_version", ""),
-        "channel": req.channel or derived.get("channel", ""),
-        "csv_name": req.csv_name or derived.get("csv_name", ""),
-        "replaces_csv": req.replaces_csv or derived.get("replaces_csv", ""),
-        "upstream_version": req.upstream_version,
-        "istio_csr_version": req.istio_csr_version,
-        "ocp_versions": req.ocp_versions or cfg.default_ocp_versions,
+        "branch_name": _pick("branch_name", req.branch_name),
+        "previous_version": _pick("previous_version", req.previous_version),
+        "channel": _pick("channel", req.channel),
+        "csv_name": _pick("csv_name", req.csv_name),
+        "replaces_csv": _pick("replaces_csv", req.replaces_csv),
+        "upstream_version": _pick("upstream_version", req.upstream_version),
+        "istio_csr_version": _pick("istio_csr_version", req.istio_csr_version),
+        "ocp_versions": _pick("ocp_versions", req.ocp_versions),
         "target_date": req.target_date,
         "notes": req.notes,
         "jira_key": req.existing_jira_key.strip(),
     }
+    prefill_warnings = [w for w in prefill.get("warnings", []) if w]
 
     jira_warning = ""
     if req.create_jira_ticket and cfg.safe_mode:
@@ -279,6 +327,14 @@ async def create_run(db: DBSession, req: CreateRunRequest):
         run = await pipeline.create_run(db, data)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
+
+    if prefill_warnings and not data["ocp_versions"]:
+        prefill_warnings.append("no OCP target versions could be fetched — fill them in the run")
+    if prefill_warnings:
+        run.notes = (
+            (run.notes + "\n" if run.notes else "")
+            + "[Auto-fetch: " + "; ".join(prefill_warnings) + "]"
+        ).strip()
 
     if jira_warning:
         run.notes = (run.notes + f"\n[Jira tracker not created: {jira_warning}]").strip()
@@ -531,12 +587,33 @@ async def get_release_yaml(db: DBSession, version: str):
 
 @router.post("/runs/{version}/release-yaml/generate", response_model=ReleaseYamlOut)
 async def generate_release_yaml(db: DBSession, version: str):
-    """Render a schema v2 release-state.yaml from the run metadata."""
+    """Render a schema v2 release-state.yaml from the run metadata.
+
+    Empty run fields are first backfilled from the operator repo and
+    ocp-build-data (operand pins, CSV upgrade edge, OCP target versions,
+    Go toolchain), so everything knowable before the ART build arrives
+    filled in. Fields the rebase check already set are never overwritten.
+    """
     from src.services import release_state
 
     run = await _require_run(db, version)
     stage, _ = await _find_stage(db, run, "release_yaml", "")
-    content = release_state.render_state(run)
+
+    go_version = ""
+    try:
+        prefill = await prefill_for_version(run.version)
+        for attr in ("branch_name", "channel", "csv_name", "replaces_csv",
+                     "previous_version", "upstream_version", "istio_csr_version"):
+            if not (getattr(run, attr, "") or "").strip() and prefill.get(attr):
+                setattr(run, attr, prefill[attr])
+        if not _loads(run.ocp_versions_json, []) and prefill.get("ocp_versions"):
+            run.ocp_versions_json = json.dumps(prefill["ocp_versions"])
+        go_version = prefill.get("go_version", "")
+        await db.commit()
+    except Exception as exc:  # noqa: BLE001 - backfill is best-effort
+        logger.warning("Generate backfill for %s failed: %s", version, exc)
+
+    content = release_state.render_state(run, go_version=go_version)
     return ReleaseYamlOut(
         version=run.version,
         content=content,

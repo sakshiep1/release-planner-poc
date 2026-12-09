@@ -38,6 +38,17 @@ COMPONENTS: tuple[tuple[str, str, str], ...] = (
     ("cert-manager-istio-csr", "cert-manager-istio-csr-rhel9", "cert-manager-istio-csr"),
 )
 
+# Component name -> short key used in phases.stage_green.staged_digests, the
+# per-component digest map ART/Konflux records once the release actually lands
+# on registry.stage.redhat.io (same short names check-shipment-mr.sh compares
+# against: operator, jetstack, acmesolver, istio-csr, bundle, trust-manager).
+STAGE_GREEN_KEY: dict[str, str] = {
+    "cert-manager-operator": "operator",
+    "jetstack-cert-manager": "jetstack",
+    "jetstack-cert-manager-acmesolver": "acmesolver",
+    "cert-manager-istio-csr": "istio-csr",
+}
+
 PROD_REGISTRY_DEFAULT = "registry.redhat.io"
 STAGE_REGISTRY_DEFAULT = "registry.stage.redhat.io"
 BUNDLE_REPO = "cert-manager-operator-bundle"
@@ -83,14 +94,26 @@ def derive_qe_inputs(version: str) -> dict:
                 _clean(item.get("to")),
             )
 
+    # Per-component digests ART/Konflux records once the release actually
+    # lands on registry.stage.redhat.io (phases.stage_green.staged_digests).
+    # Before that, "new_t" (the version pin) is the best guess at a tag; once
+    # the real staged digest exists it is authoritative and takes priority.
+    staged_digests_raw = _dig(data, "phases", "stage_green", "staged_digests")
+    staged_digests = staged_digests_raw if isinstance(staged_digests_raw, dict) else {}
+
     components = []
     for name, repo, vkey in COMPONENTS:
         block = versions.get(vkey) if isinstance(versions.get(vkey), dict) else {}
         cur_t = _clean(block.get("current"))
         new_t = _clean(block.get("new"))
         o_from, o_to = overrides.get(name, ("", ""))
+        staged_digest = _clean(staged_digests.get(STAGE_GREEN_KEY.get(name, "")))
         from_img = o_from or (f"{prod_reg}/cert-manager/{repo}:{cur_t}" if cur_t else "")
-        to_img = o_to or (f"{stage_reg}/cert-manager/{repo}:{new_t}" if new_t else "")
+        to_img = (
+            o_to
+            or (f"{stage_reg}/cert-manager/{repo}@{staged_digest}" if staged_digest else "")
+            or (f"{stage_reg}/cert-manager/{repo}:{new_t}" if new_t else "")
+        )
         components.append({"name": name, "from_image": from_img, "to_image": to_img})
 
     catalogs = data.get("catalog_versions") or []
@@ -107,10 +130,11 @@ def derive_qe_inputs(version: str) -> dict:
 
     bundle_digest = (
         _clean(qe.get("bundle_digest"))
-        or _clean(_dig(data, "phases", "phase_3f_fbc_catalog", "staged_bundle_digest"))
+        or _clean(_dig(data, "phases", "stage_green", "staged_bundle_digest"))
+        or _clean(staged_digests.get("bundle"))
     )
     staged_index_pullspec = _clean(
-        _dig(data, "phases", "phase_3f_fbc_catalog", "staged_index_image")
+        _dig(data, "phases", "stage_green", "staged_index_pullspec")
     )
 
     # Per-OCP staged index images (FBC), keyed by ocp_version from qe.clusters.

@@ -1215,11 +1215,14 @@ export default function App() {
   const [zRuns, setZRuns] = useState<ZStreamRunSummary[]>([]);
   const [zAvailable, setZAvailable] = useState<ZStreamAvailableVersion[]>([]);
   const [zVersion, setZVersion] = useState<string>("");
+  const [zGroup, setZGroup] = useState<string>("");
   const branchInitialized = useRef(false);
   // Mirror for loadZRuns (a callback), so it can keep a selected version
   // that has no automation yet but is a discovered available version.
   const zAvailableRef = useRef<ZStreamAvailableVersion[]>([]);
   zAvailableRef.current = zAvailable;
+  const zGroupRef = useRef("");
+  zGroupRef.current = zGroup;
 
   // The newest version whose support window has ended (releases.yaml
   // support_end in the past). Dropdowns only offer versions NEWER than it.
@@ -1301,6 +1304,9 @@ export default function App() {
       ) {
         return cur;
       }
+      // A group is selected with no version yet: keep it empty — the create
+      // form (not a snap to the newest run) drives the selection.
+      if (zGroupRef.current) return cur;
       return list.length > 0 ? list[0].version : "";
     });
   }, []);
@@ -1318,36 +1324,62 @@ export default function App() {
       .catch(() => {});
   }, []);
 
-  // Dropdown entries: discovered available versions plus any existing
-  // automation versions, newest first.
-  const zOptions = useMemo(() => {
-    const byVersion = new Map<string, { branch: string; status?: string }>();
-    zAvailable.forEach((v) => byVersion.set(v.version, { branch: v.branch }));
-    zRuns.forEach((r) =>
-      byVersion.set(r.version, { branch: r.branch_name, status: r.status }),
-    );
-    const cmpSemver = (a: string, b: string) => {
-      const pa = a.split(".").map((n) => parseInt(n, 10) || 0);
-      const pb = b.split(".").map((n) => parseInt(n, 10) || 0);
+  // "1.19.3" -> "1.19" (string minor for group keys / dropdown values).
+  const minorStr = (v: string): string => {
+    const m = /^v?(\d+\.\d+)\./.exec(v.trim());
+    return m ? m[1] : "";
+  };
+
+  // Release groups (minor lines) for the header dropdown: every discovered
+  // operator branch plus any branch an existing run belongs to, newest first.
+  const zGroups = useMemo(() => {
+    const minors = new Set<string>();
+    zAvailable.forEach((v) => {
+      const m = (v.branch || "").replace("cert-manager-", "");
+      if (m) minors.add(m);
+    });
+    zRuns.forEach((r) => {
+      const m = (r.branch_name || "").replace("cert-manager-", "");
+      if (m) minors.add(m);
+    });
+    // A version typed into the create form may belong to a branch not (yet)
+    // discovered — keep its group selectable so the header follows the form.
+    if (zVersion) {
+      const m = minorStr(zVersion);
+      if (m) minors.add(m);
+    }
+    const key = (m: string) => m.split(".").map((n) => parseInt(n, 10) || 0);
+    const cmpGroups = (a: string, b: string) => {
+      const pa = key(a);
+      const pb = key(b);
       for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-        const d = (pa[i] || 0) - (pb[i] || 0);
+        const d = (pb[i] || 0) - (pa[i] || 0);
         if (d) return d;
       }
       return 0;
     };
-    const rows = [...byVersion.entries()].map(([version, meta]) => ({
-      version,
-      ...meta,
-    }));
-    // Only versions newer than the last EOL release are offered.
-    const filtered = eolMinor
-      ? rows.filter((o) => {
-          const m = minorOf(o.version);
-          return !!m && cmpMinor(m, eolMinor) > 0;
-        })
-      : rows;
-    return filtered.sort((a, b) => cmpSemver(b.version, a.version));
-  }, [zAvailable, zRuns, eolMinor]);
+    return [...minors].sort(cmpGroups);
+  }, [zAvailable, zRuns, zVersion]);
+
+  // Selecting a group only sets the context — the user types the release
+  // version in the create form; nothing is auto-fetched or auto-jumped.
+  const handleGroupSelect = (minor: string) => {
+    if (minor === "__new__") {
+      setZGroup("");
+      setZVersion("");
+      return;
+    }
+    setZGroup(minor);
+    setZVersion("");
+  };
+
+  // A version typed into the create form drives the selection and highlights
+  // its group in the dropdown.
+  const handleVersionDraft = (v: string) => {
+    setZVersion(v);
+    const m = minorStr(v);
+    if (m) setZGroup(m);
+  };
 
   useEffect(() => {
     loadBranches(true);
@@ -1442,20 +1474,18 @@ export default function App() {
           {tab === "zstream" ? (
             <div className="flex items-center gap-2">
               <span className="text-[10px] text-terminal-muted uppercase tracking-wider">
-                CM version
+                Release group
               </span>
               <select
-                value={zVersion}
-                onChange={(e) => setZVersion(e.target.value)}
+                value={zGroup || (zVersion ? minorStr(zVersion) : "")}
+                onChange={(e) => handleGroupSelect(e.target.value)}
                 className="px-3 py-1.5 bg-terminal-surface border border-terminal-border rounded text-sm text-terminal-text hover:border-terminal-accent focus:border-terminal-accent focus:outline-none transition"
               >
-                {zOptions.length === 0 && <option value="">No automations</option>}
-                {zOptions.map((o) => (
-                  <option key={o.version} value={o.version}>
-                    v{o.version}
-                    {o.branch ? ` · ${o.branch}` : ""}
-                    {o.status === "production_complete" ? " · production complete" : ""}
-                    {!o.status ? " · no automation yet" : ""}
+                <option value="">— select group —</option>
+                <option value="__new__">＋ New release version…</option>
+                {zGroups.map((g) => (
+                  <option key={g} value={g}>
+                    cert-manager-{g}
                   </option>
                 ))}
               </select>
@@ -1600,8 +1630,11 @@ export default function App() {
                 branches={branches}
                 jiraBaseUrl={jiraBaseUrl}
                 selectedVersion={zVersion}
+                selectedGroup={zGroup}
+                runs={zRuns}
                 onVersionsChange={loadZRuns}
                 availableVersions={zAvailable}
+                onVersionDraft={handleVersionDraft}
               />
             )}
           </div>

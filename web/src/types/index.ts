@@ -238,6 +238,23 @@ export interface ZStreamDefaults {
   jira_issue_type: string;
 }
 
+export interface ZStreamPrefill {
+  version: string;
+  branch_name: string;
+  channel: string;
+  csv_name: string;
+  replaces_csv: string;
+  previous_version: string;
+  upstream_version: string;
+  istio_csr_version: string;
+  ocp_versions: string[];
+  go_version: string;
+  shipped_version: string;
+  obd_missing: boolean;
+  sources: Record<string, string>;
+  warnings: string[];
+}
+
 export interface CreateZStreamRunRequest {
   version: string;
   branch_name?: string;

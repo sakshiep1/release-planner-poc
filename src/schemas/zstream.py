@@ -70,6 +70,30 @@ class ZStreamAvailableVersionsOut(BaseModel):
     error: str = ""
 
 
+class ZStreamPrefillOut(BaseModel):
+    """Stage-0 fields auto-fetched from the operator repo and ocp-build-data."""
+
+    version: str
+    branch_name: str = ""
+    channel: str = ""
+    csv_name: str = ""
+    replaces_csv: str = ""
+    previous_version: str = ""
+    upstream_version: str = ""
+    istio_csr_version: str = ""
+    ocp_versions: list[str] = []
+    go_version: str = ""
+    # What the branch currently ships (CSV spec.version) — informational only;
+    # re-running stages for an already-released version stays possible.
+    shipped_version: str = ""
+    # True when the group has no ocp-build-data (no group.yml / no
+    # OCP_TARGET_VERSIONS) — it needs to be onboarded with ART.
+    obd_missing: bool = False
+    # field name -> "repo@branch" it was fetched from (absent = derived/unknown)
+    sources: dict[str, str] = {}
+    warnings: list[str] = []
+
+
 class ZStreamRunSummary(BaseModel):
     version: str
     branch_name: str = ""

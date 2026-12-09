@@ -18,13 +18,13 @@ pipeline = pytest.importorskip("src.services.zstream_pipeline")
 class TestZstreamTarget:
     def test_same_line_target_kept(self):
         assert pipeline.zstream_target(
-            {"name": "cert-manager", "current": "1.18.6", "latest": "1.18.7"}
+            {"name": "jetstack", "current": "1.18.6", "latest": "1.18.7"}
         ) == ("1.18.7", "1.18.6")
 
     def test_other_minor_dropped(self):
         """Even if a buggy/old check returns 1.21.3 it must not reach the run."""
         assert pipeline.zstream_target(
-            {"name": "cert-manager", "current": "1.18.6", "latest": "1.21.3"}
+            {"name": "jetstack", "current": "1.18.6", "latest": "1.21.3"}
         ) == ("", "1.18.6")
 
     def test_unreadable_current_drops_target(self):
@@ -62,7 +62,7 @@ class TestUnlock:
             self._stage("create_tracker", "", 10, "completed"),
             self._stage("cve_selection", "", 20, "completed"),
             self._stage("release_yaml", "", 30, "completed"),
-            self._stage("version_bump", "sync_deps_cert-manager", 40, "not_started"),
+            self._stage("version_bump", "sync_deps_jetstack", 40, "not_started"),
             self._stage("version_bump", "sync_deps_istio-csr", 41, "not_started"),
             self._stage("version_bump", "pr", 42, "not_started"),
             self._stage("art_prep", "art_files", 50, "not_started"),
@@ -89,22 +89,22 @@ class TestRebasePrWiring:
         assert pipeline.operand_branch(self._run(branch_name="")) == "release-1.20"
 
     def test_rebase_target_same_line_only(self):
-        assert pipeline.rebase_target(self._run(), "cert-manager") == "1.20.5"
+        assert pipeline.rebase_target(self._run(), "jetstack") == "1.20.5"
         assert pipeline.rebase_target(self._run(), "istio-csr") == ""  # unchanged
         assert pipeline.rebase_target(
-            self._run(upstream_version="1.21.3"), "cert-manager") == ""  # other minor
+            self._run(upstream_version="1.21.3"), "jetstack") == ""  # other minor
         assert pipeline.rebase_target(
-            self._run(previous_upstream_version=""), "cert-manager") == ""  # unknown pin
+            self._run(previous_upstream_version=""), "jetstack") == ""  # unknown pin
 
     def test_stage_rows_include_pr_actions(self):
         rows = pipeline.stage_rows_for_new_run("r1")
         subs = {(r.stage_key, r.sub_key) for r in rows}
-        assert ("rebase_check", "pr_cert-manager") in subs
+        assert ("rebase_check", "pr_jetstack") in subs
         assert ("rebase_check", "pr_istio-csr") in subs
         sdef = pipeline.STAGE_BY_KEY["rebase_check"]
-        assert pipeline.script_key_for(sdef, "pr_cert-manager") == "rebase_pr"
+        assert pipeline.script_key_for(sdef, "pr_jetstack") == "rebase_pr"
         assert pipeline.script_key_for(sdef, "") == "rebase_check"
-        assert pipeline.stage_title(sdef, "pr_cert-manager") == "Rebase PR · cert-manager"
+        assert pipeline.stage_title(sdef, "pr_jetstack") == "Rebase PR · jetstack"
 
     def test_pr_actions_never_block_pipeline(self):
         rows = pipeline.stage_rows_for_new_run("r1")
@@ -118,10 +118,10 @@ class TestRebasePrWiring:
             "repo_dirs": {"jetstack-cert-manager": "/src/jcm"},
         }})
         monkeypatch.setattr(cfgmod, "get_settings", lambda: settings)
-        stage = SimpleNamespace(stage_key="rebase_check", sub_key="pr_cert-manager")
+        stage = SimpleNamespace(stage_key="rebase_check", sub_key="pr_jetstack")
         args = pipeline.build_script_args(self._run(), stage)
         assert args == [
-            "--component", "cert-manager", "--to", "v1.20.5", "--repo-dir", "/src/jcm",
+            "--component", "jetstack", "--to", "v1.20.5", "--repo-dir", "/src/jcm",
             "--base-branch", "release-1.20", "--jira", "CM-1541",
             "--operator-version", "1.20.2", "--push-remote", "fork", "--dry-run",
         ]
@@ -151,17 +151,17 @@ class TestSyncOperandDepsWiring:
     def test_stage_rows_include_sync_deps_sub_stages(self):
         rows = pipeline.stage_rows_for_new_run("r1")
         subs = {(r.stage_key, r.sub_key) for r in rows}
-        assert ("version_bump", "sync_deps_cert-manager") in subs
+        assert ("version_bump", "sync_deps_jetstack") in subs
         assert ("version_bump", "sync_deps_istio-csr") in subs
         # The retired rebase_automation.sh dry-run/apply steps stay gone.
         assert ("version_bump", "dry_run") not in subs
         assert ("version_bump", "apply") not in subs
         sdef = pipeline.STAGE_BY_KEY["version_bump"]
-        assert pipeline.script_key_for(sdef, "sync_deps_cert-manager") == "sync_operand_deps"
-        assert pipeline.stage_title(sdef, "sync_deps_cert-manager") == "Sync deps · cert-manager"
+        assert pipeline.script_key_for(sdef, "sync_deps_jetstack") == "sync_operand_deps"
+        assert pipeline.stage_title(sdef, "sync_deps_jetstack") == "Sync deps · jetstack"
 
     def test_sync_deps_never_blocks_the_pr_step(self):
-        assert ("version_bump", "sync_deps_cert-manager") in pipeline.OPTIONAL_SUB_STAGES
+        assert ("version_bump", "sync_deps_jetstack") in pipeline.OPTIONAL_SUB_STAGES
         assert ("version_bump", "sync_deps_istio-csr") in pipeline.OPTIONAL_SUB_STAGES
         rows = pipeline.stage_rows_for_new_run("r1")
         # Complete every required stage before version_bump; leave both sync
@@ -179,10 +179,10 @@ class TestSyncOperandDepsWiring:
             "repo_dirs": {"cert-manager-operator": "/src/cmo"},
         }})
         monkeypatch.setattr(cfgmod, "get_settings", lambda: settings)
-        stage = SimpleNamespace(stage_key="version_bump", sub_key="sync_deps_cert-manager")
+        stage = SimpleNamespace(stage_key="version_bump", sub_key="sync_deps_jetstack")
         args = pipeline.build_script_args(self._run(), stage)
         assert args == [
-            "--component", "cert-manager", "--to", "v1.20.5", "--repo-dir", "/src/cmo",
+            "--component", "jetstack", "--to", "v1.20.5", "--repo-dir", "/src/cmo",
             "--operator-branch", "cert-manager-1.20", "--jira", "CM-1541",
             "--push-remote", "fork", "--dry-run",
         ]

@@ -60,10 +60,10 @@
       "cert-manager-1.20": "1.26"
     },
     "rebase_pr_components": [
-      "cert-manager"
+      "jetstack"
     ],
     "rebase_repos": {
-      "cert-manager": {
+      "jetstack": {
         "upstream": "cert-manager/cert-manager",
         "downstream": "openshift/cert-manager-operator",
         "makefile_var": "CERT_MANAGER_VERSION",

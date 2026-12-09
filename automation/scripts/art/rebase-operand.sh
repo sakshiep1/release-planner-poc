@@ -12,7 +12,7 @@
 # anything that is not a newer patch on the SAME X.Y line (z-stream only).
 #
 # Usage:
-#   ./rebase-operand.sh --component cert-manager --to v1.20.5 \
+#   ./rebase-operand.sh --component jetstack --to v1.20.5 \
 #     --repo-dir ~/src/jetstack-cert-manager --base-branch release-1.20 \
 #     [--jira CM-1541] [--operator-version 1.20.2] \
 #     [--push-remote fork] [--base-remote origin] [--upstream-remote upstream] \
@@ -20,7 +20,7 @@
 #     [--dry-run] [--no-push] [--no-fetch] [--build-check]
 #
 # Components (fork repo  <-  upstream repo):
-#   cert-manager  openshift/jetstack-cert-manager   <-  cert-manager/cert-manager
+#   jetstack      openshift/jetstack-cert-manager   <-  cert-manager/cert-manager
 #   istio-csr     openshift/cert-manager-istio-csr  <-  cert-manager/istio-csr
 #
 # --state (optional) supplies defaults: --base-branch from `branch`, --jira
@@ -98,12 +98,12 @@ while [[ $# -gt 0 ]]; do
 done
 
 case "$COMPONENT" in
-  cert-manager)
+  jetstack)
     FORK_REPO="openshift/jetstack-cert-manager"; UPSTREAM_REPO="cert-manager/cert-manager" ;;
   istio-csr)
     FORK_REPO="openshift/cert-manager-istio-csr"; UPSTREAM_REPO="cert-manager/istio-csr" ;;
   "") usage 1 ;;
-  *) die "unknown --component '$COMPONENT' (cert-manager | istio-csr)" ;;
+  *) die "unknown --component '$COMPONENT' (jetstack | istio-csr)" ;;
 esac
 UPSTREAM_URL="https://github.com/${UPSTREAM_REPO}.git"
 

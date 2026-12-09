@@ -18,14 +18,14 @@
 # bump-operator-version.sh's job.
 #
 # Usage:
-#   ./sync-operand-deps.sh --component cert-manager --to v1.19.7 \
+#   ./sync-operand-deps.sh --component jetstack --to v1.19.7 \
 #     --repo-dir ~/src/cert-manager-operator --operator-branch cert-manager-1.19 \
 #     [--push-remote fork] [--base-remote origin] [--base-repo openshift/cert-manager-operator] \
 #     [--jira CM-1541] [--state releases/cm-1.19.7/release-state.yaml] \
 #     [--dry-run] [--no-push] [--no-fetch] [--no-build-check]
 #
 # Components (Go module path):
-#   cert-manager  github.com/cert-manager/cert-manager
+#   jetstack      github.com/cert-manager/cert-manager
 #   istio-csr     github.com/cert-manager/istio-csr
 #
 # --state (optional) supplies --operator-branch (operator_branch) and --to
@@ -95,10 +95,10 @@ while [[ $# -gt 0 ]]; do
 done
 
 case "$COMPONENT" in
-  cert-manager) MODULE="github.com/cert-manager/cert-manager"; STATE_KEY="jetstack-cert-manager" ;;
-  istio-csr)    MODULE="github.com/cert-manager/istio-csr";     STATE_KEY="cert-manager-istio-csr" ;;
+  jetstack)  MODULE="github.com/cert-manager/cert-manager"; STATE_KEY="jetstack-cert-manager" ;;
+  istio-csr) MODULE="github.com/cert-manager/istio-csr";     STATE_KEY="cert-manager-istio-csr" ;;
   "") usage 1 ;;
-  *) die "unknown --component '$COMPONENT' (cert-manager | istio-csr)" ;;
+  *) die "unknown --component '$COMPONENT' (jetstack | istio-csr)" ;;
 esac
 
 [[ -n "$REPO_DIR" ]] || usage 1

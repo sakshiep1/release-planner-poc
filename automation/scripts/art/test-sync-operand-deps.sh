@@ -32,7 +32,7 @@ bad() { echo "FAIL  $1"; FAIL=$((FAIL + 1)); [[ -n "${2:-}" ]] && sed 's/^/     
 expect_rc() { if [[ "$3" -eq "$2" ]]; then ok "$1"; else bad "$1 (rc=$3, want $2)" "$4"; fi; }
 expect_in() { if grep -qF -- "$2" <<<"$3"; then ok "$1"; else bad "$1 (missing: $2)" "$3"; fi; }
 
-# Must match sync-operand-deps.sh's own --component cert-manager mapping.
+# Must match sync-operand-deps.sh's own --component jetstack mapping.
 MODULE="github.com/cert-manager/cert-manager"
 
 # --- fake `go` ---------------------------------------------------------------
@@ -108,7 +108,7 @@ build_operator() {
 }
 
 run() { # args... -> sets OUT, RC
-  OUT="$(PATH="$PATH_NO_GH" bash "$SYNC" --component cert-manager \
+  OUT="$(PATH="$PATH_NO_GH" bash "$SYNC" --component jetstack \
     --repo-dir "$W/work" --operator-branch cert-manager-1.19 "$@" 2>&1)"
   RC=$?
 }
@@ -123,11 +123,11 @@ expect_in "no-op message" "already pinned on cert-manager-1.19" "$OUT"
 build_operator
 run --to v1.0.1 --jira CM-1541 --dry-run
 expect_rc "dry-run exits 0" 0 "$RC" "$OUT"
-expect_in "dry-run title" "CM-1541: Sync cert-manager dependency to v1.0.1" "$OUT"
+expect_in "dry-run title" "CM-1541: Sync jetstack dependency to v1.0.1" "$OUT"
 expect_in "dry-run artifact" '"status": "dry_run"' "$OUT"
 if [[ "$(git -C "$W/work" branch --show-current)" == "cert-manager-1.19" ]] \
   && [[ -z "$(git -C "$W/work" status --porcelain)" ]] \
-  && ! git -C "$W/work" rev-parse -q --verify "refs/heads/zstream/cert-manager-deps-v1.0.1-cm1541" >/dev/null; then
+  && ! git -C "$W/work" rev-parse -q --verify "refs/heads/zstream/jetstack-deps-v1.0.1-cm1541" >/dev/null; then
   ok "dry-run restored checkout and deleted branch"
 else
   bad "dry-run left state behind" "$(git -C "$W/work" status)"
@@ -137,7 +137,7 @@ fi
 build_operator
 run --to v1.0.1 --jira CM-1541 --push-remote fork
 expect_rc "real run exits 0" 0 "$RC" "$OUT"
-BR="zstream/cert-manager-deps-v1.0.1-cm1541"
+BR="zstream/jetstack-deps-v1.0.1-cm1541"
 expect_in "prints compare URL (no gh)" "github.com/openshift/cert-manager-operator/compare/cert-manager-1.19..." "$OUT"
 expect_in "compare URL targets the sync branch" ":${BR}?expand=1" "$OUT"
 expect_in "pushed artifact" '"status": "pushed"' "$OUT"
@@ -185,7 +185,7 @@ git -C "$W/work" checkout -q -- go.mod
 PATH="$PATH_NO_GH" bash "$SYNC" --component foo --to v1.0.1 --repo-dir "$W/work" --operator-branch x >/tmp/zz 2>&1
 badrc=$?
 expect_rc "unknown component rejected" 1 "$badrc" "$(cat /tmp/zz)"
-PATH="$PATH_NO_GH" bash "$SYNC" --component cert-manager --to 1.0 --repo-dir "$W/work" --operator-branch x >/tmp/zz 2>&1
+PATH="$PATH_NO_GH" bash "$SYNC" --component jetstack --to 1.0 --repo-dir "$W/work" --operator-branch x >/tmp/zz 2>&1
 badrc=$?
 expect_rc "bad --to rejected" 1 "$badrc" "$(cat /tmp/zz)"
 rm -f /tmp/zz

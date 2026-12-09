@@ -198,7 +198,7 @@ export default function VersionBumpPanel({
   onChanged: () => void;
 }) {
   const pr = stages.find((s) => s.sub_key === "pr");
-  const syncCertManager = stages.find((s) => s.sub_key === "sync_deps_cert-manager");
+  const syncJetstack = stages.find((s) => s.sub_key === "sync_deps_jetstack");
   const syncIstioCsr = stages.find((s) => s.sub_key === "sync_deps_istio-csr");
 
   const [busy, setBusy] = useState(false);
@@ -225,7 +225,7 @@ export default function VersionBumpPanel({
     bare(next) && bare(next) !== bare(prev) && sameLine(bare(next), bare(prev || next))
       ? bare(next)
       : "";
-  const certManagerTarget = target(run.upstream_version, run.previous_upstream_version);
+  const jetstackTarget = target(run.upstream_version, run.previous_upstream_version);
   const istioCsrTarget = target(run.istio_csr_version, run.previous_istio_csr_version);
 
   const runPr = async () => {
@@ -265,7 +265,7 @@ export default function VersionBumpPanel({
 
 
       {/* ── Sync operand deps (sync-operand-deps.sh) ──────── */}
-      {(syncCertManager || syncIstioCsr) && (
+      {(syncJetstack || syncIstioCsr) && (
         <div className="space-y-2">
           <h3 className="text-xs font-bold text-terminal-muted uppercase tracking-wider">
             Sync dependencies <span className="normal-case font-normal">(optional)</span>
@@ -277,11 +277,11 @@ export default function VersionBumpPanel({
             <span className="font-mono">bump-operator-version.sh</span> only
             edits version strings — it assumes vendoring is already correct.
           </p>
-          {syncCertManager && (
+          {syncJetstack && (
             <SyncDepsRow
-              stage={syncCertManager}
-              component="cert-manager"
-              target={certManagerTarget}
+              stage={syncJetstack}
+              component="jetstack"
+              target={jetstackTarget}
               safeMode={safeMode}
               liveLogs={liveLogs}
               version={run.version}
@@ -332,7 +332,7 @@ export default function VersionBumpPanel({
           {[
             ["Bundle", `${run.previous_version || "auto"} → ${bare(run.version)}`],
             [
-              "cert-manager",
+              "jetstack",
               run.upstream_version
                 ? `${run.previous_upstream_version || "auto"} → ${bare(run.upstream_version)}`
                 : "— not set —",

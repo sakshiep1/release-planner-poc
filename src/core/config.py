@@ -85,8 +85,12 @@ class ZStreamConfig(BaseModel):
     rebase_repos: dict[str, dict[str, str]] = Field(default_factory=dict)
     # Components that get a "Raise rebase PR" button (operand fork rebase via
     # scripts/art/rebase-operand.sh). istio-csr is normally handled with
-    # dependency-bump PRs, so only cert-manager by default.
-    rebase_pr_components: list[str] = Field(default_factory=lambda: ["cert-manager"])
+    # dependency-bump PRs, so only jetstack (the jetstack-cert-manager fork)
+    # by default. Named "jetstack" — not "cert-manager" — to match the
+    # versions.jetstack-cert-manager key in the release-state schema and
+    # avoid confusion with cert-manager-operator / cert-manager-istio-csr /
+    # cert-manager-trust-manager, which all also have "cert-manager" in them.
+    rebase_pr_components: list[str] = Field(default_factory=lambda: ["jetstack"])
     # Git remote in each local fork clone that the rebase branch is pushed to.
     fork_remote: str = "fork"
     # Go major.minor per release branch, written to release-state.yaml

@@ -32,7 +32,7 @@ with the upstream changelog, summary, carried commits, compare link and Jira.
 git clone -b release-1.20 https://github.com/openshift/jetstack-cert-manager.git ~/src/jetstack-cert-manager
 git -C ~/src/jetstack-cert-manager remote add fork git@github.com:<you>/jetstack-cert-manager.git
 
-scripts/art/rebase-operand.sh --component cert-manager --to v1.20.5 \
+scripts/art/rebase-operand.sh --component jetstack --to v1.20.5 \
   --repo-dir ~/src/jetstack-cert-manager --base-branch release-1.20 \
   --jira CM-1541 --operator-version 1.20.2 --push-remote fork --dry-run   # preview
 # drop --dry-run to push the branch and open the PR (gh, or a printed compare URL)
@@ -60,13 +60,13 @@ release branch it runs `go get <module>@<tag>`, `go mod tidy`, `go mod vendor`
 ./...`, `--no-build-check` to skip), commits and opens its own PR.
 
 ```bash
-sync-operand-deps.sh --component cert-manager --to v1.19.7 \
+sync-operand-deps.sh --component jetstack --to v1.19.7 \
   --repo-dir ~/src/cert-manager-operator --operator-branch cert-manager-1.19 \
   --push-remote fork --jira CM-1541 --dry-run   # preview
 # drop --dry-run to push the branch and open the PR (gh, or a printed compare URL)
 ```
 
-- `--component` is `cert-manager` (`github.com/cert-manager/cert-manager`) or
+- `--component` is `jetstack` (`github.com/cert-manager/cert-manager`) or
   `istio-csr` (`github.com/cert-manager/istio-csr`); `--state` can supply
   `--operator-branch`/`--to`/`--jira` from a release-state.yaml instead.
 - Already at `--to`: prints `already pinned` and exits 0 — safe to run even

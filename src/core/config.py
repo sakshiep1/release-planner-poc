@@ -99,7 +99,6 @@ class ZStreamConfig(BaseModel):
     scripts: dict[str, str] = Field(default_factory=dict)
     credentials: ZStreamCredentials = Field(default_factory=ZStreamCredentials)
     jira_tracker: ZStreamJiraTracker = Field(default_factory=ZStreamJiraTracker)
-    default_ocp_versions: list[str] = Field(default_factory=list)
 
 
 class LLMConfig(BaseModel):

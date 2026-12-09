@@ -50,6 +50,61 @@ def test_derive_component_pairs(state_file):
     assert all(r["image"] == "" for r in d["index_images"])
 
 
+def test_derive_prefers_stage_green_digests(state_file, monkeypatch):
+    """Once ART/Konflux records phases.stage_green (after the manual Konflux
+    release lands images on registry.stage.redhat.io), derive_qe_inputs must
+    read the real digests — not the stale phase_3f_fbc_catalog path, and not
+    fall back to a tag guess when a real digest is on record."""
+    monkeypatch.setattr(
+        qe_inputs,
+        "_load",
+        lambda v: {
+            "versions": {
+                "cert-manager-operator": {"current": "v1.18.1", "new": "v1.18.2"},
+                "jetstack-cert-manager": {"current": "v1.18.5-1", "new": "v1.18.6-1"},
+                "cert-manager-istio-csr": {"current": "v0.14.1", "new": "v0.14.2"},
+            },
+            "qe": {"channel": "stable-v1.18"},
+            "catalog_versions": ["v4.18"],
+            "phases": {
+                "stage_green": {
+                    "staged_bundle_digest": "sha256:bundledigest",
+                    "staged_index_pullspec": (
+                        "quay.io/cm/cert-manager-operator-index@sha256:indexdigest"
+                    ),
+                    "staged_digests": {
+                        "operator": "sha256:opdigest",
+                        "jetstack": "sha256:jsdigest",
+                        # acmesolver intentionally missing -> falls back to tag guess
+                        "istio-csr": "sha256:icdigest",
+                    },
+                }
+            },
+        },
+    )
+
+    d = qe_inputs.derive_qe_inputs("1.18.2")
+    assert d["bundle_digest"] == "sha256:bundledigest"
+    assert d["staged_index_pullspec"] == (
+        "quay.io/cm/cert-manager-operator-index@sha256:indexdigest"
+    )
+
+    by_name = {c["name"]: c["to_image"] for c in d["components"]}
+    assert by_name["cert-manager-operator"] == (
+        "registry.stage.redhat.io/cert-manager/cert-manager-operator-rhel9@sha256:opdigest"
+    )
+    assert by_name["jetstack-cert-manager"] == (
+        "registry.stage.redhat.io/cert-manager/jetstack-cert-manager-rhel9@sha256:jsdigest"
+    )
+    assert by_name["cert-manager-istio-csr"] == (
+        "registry.stage.redhat.io/cert-manager/cert-manager-istio-csr-rhel9@sha256:icdigest"
+    )
+    # No staged digest recorded for acmesolver yet -> tag-based guess.
+    assert by_name["jetstack-cert-manager-acmesolver"] == (
+        "registry.stage.redhat.io/cert-manager/jetstack-cert-manager-acmesolver-rhel9:v1.18.6-1"
+    )
+
+
 def test_save_roundtrip_post_build_fields(state_file):
     d = qe_inputs.derive_qe_inputs("1.18.2")
     d["bundle_digest"] = "sha256:abc123"

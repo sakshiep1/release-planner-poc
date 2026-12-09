@@ -76,15 +76,15 @@ def main():
 
     digest = (
         qe.get("bundle_digest")
-        or dig(data, "phases", "phase_3f_fbc_catalog", "staged_bundle_digest")
-        or dig(data, "phases", "phase_3cd_builds", "staged_digests", "bundle")
+        or dig(data, "phases", "stage_green", "staged_bundle_digest")
+        or dig(data, "phases", "stage_green", "staged_digests", "bundle")
         or ""
     )
     if digest in ("null", "None"):
         digest = ""
 
     index = qe.get("staged_index_image") or dig(
-        data, "phases", "phase_3f_fbc_catalog", "staged_index_image"
+        data, "phases", "stage_green", "staged_index_pullspec"
     ) or ""
 
     raw_clusters = qe.get("clusters") if isinstance(qe.get("clusters"), list) else []

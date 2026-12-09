@@ -254,16 +254,25 @@ export default function ZStreamAutomation({
   branches,
   jiraBaseUrl,
   selectedVersion,
+  selectedGroup = "",
+  runs = [],
   onVersionsChange,
   availableVersions = [],
+  onVersionDraft,
 }: {
   branches: ReleaseBranch[];
   jiraBaseUrl: string;
   /** Version chosen in the global header; drives the whole tab. */
   selectedVersion: string;
+  /** Release group (minor, e.g. "1.19") picked in the header dropdown. */
+  selectedGroup?: string;
+  /** All runs, used to list a group's existing automations. */
+  runs?: ZStreamRunSummary[];
   onVersionsChange: (runs: ZStreamRunSummary[]) => void;
   /** All available CM versions discovered from the operator repo. */
   availableVersions?: ZStreamAvailableVersion[];
+  /** Reports the version being typed in the create form (drives the header dropdown). */
+  onVersionDraft?: (version: string) => void;
 }) {
   const [run, setRun] = useState<ZStreamRun | null>(null);
   const [creating, setCreating] = useState(false);
@@ -313,8 +322,13 @@ export default function ZStreamAutomation({
   }, []);
 
   useEffect(() => {
-    loadRun(selectedVersion);
-  }, [selectedVersion, loadRun]);
+    // Only auto-load an automation that actually exists. A version being typed
+    // into the create form (not yet a run) must not trigger a 404 round-trip
+    // whose loading state unmounts the form and wipes the input.
+    if (!selectedVersion || runs.some((r) => r.version === selectedVersion)) {
+      loadRun(selectedVersion);
+    }
+  }, [selectedVersion, runs, loadRun]);
 
   useEffect(() => {
     api.getZStreamPreflight().then(setPreflight).catch(() => {});
@@ -375,6 +389,44 @@ export default function ZStreamAutomation({
     loadRun(version);
   };
 
+  // ── Group selected, no run loaded: the create form + the group's runs ──
+  if (!run && !loading && selectedGroup) {
+    const groupRuns = runs.filter(
+      (r) =>
+        r.version.startsWith(`${selectedGroup}.`) ||
+        (r.branch_name || "").replace("cert-manager-", "") === selectedGroup,
+    );
+    return (
+      <div className="space-y-4">
+        {groupRuns.length > 0 && (
+          <div className="border border-terminal-border rounded-lg divide-y divide-terminal-border/50">
+            <p className="px-3 py-2 text-[10px] uppercase tracking-wider text-terminal-muted">
+              Existing automations for cert-manager-{selectedGroup}
+            </p>
+            {groupRuns.map((r) => (
+              <button
+                key={r.version}
+                onClick={() => onVersionDraft?.(r.version)}
+                className="w-full flex items-center gap-3 px-3 py-2 text-left hover:bg-terminal-surface/50 transition"
+              >
+                <span className="text-xs text-terminal-text flex-1">v{r.version}</span>
+                {statusBadge(r.status)}
+              </button>
+            ))}
+          </div>
+        )}
+        <CreateRunForm
+          key={selectedGroup}
+          branches={branches}
+          availableVersions={availableVersions}
+          initialGroup={selectedGroup}
+          onVersionChange={onVersionDraft}
+          onCreated={onCreated}
+        />
+      </div>
+    );
+  }
+
   // ── No run for the selected version yet ──
   if (creating || (!run && !loading && selectedVersion)) {
     return (
@@ -402,6 +454,7 @@ export default function ZStreamAutomation({
               branches={branches}
               availableVersions={availableVersions}
               initialVersion={selectedVersion}
+              onVersionChange={onVersionDraft}
               onCreated={onCreated}
             />
           </>
@@ -419,6 +472,7 @@ export default function ZStreamAutomation({
         <CreateRunForm
           branches={branches}
           availableVersions={availableVersions}
+          onVersionChange={onVersionDraft}
           onCreated={onCreated}
         />
       </div>

@@ -64,7 +64,7 @@ setup() {
 
 run() { # args... -> sets OUT, RC
   OUT="$(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=commit.gpgsign GIT_CONFIG_VALUE_0=false \
-    PATH="/nonexistent-gh:$PATH" bash "$REBASE" --component cert-manager \
+    PATH="/nonexistent-gh:$PATH" bash "$REBASE" --component jetstack \
     --repo-dir "$W/work" --base-branch release-1.20 "$@" 2>&1)"
   RC=$?
 }

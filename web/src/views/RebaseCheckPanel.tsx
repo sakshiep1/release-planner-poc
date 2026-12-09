@@ -89,7 +89,7 @@ export default function RebaseCheckPanel({
   run,
   stage,
   prStages = {},
-  prComponents = ["cert-manager"],
+  prComponents = ["jetstack"],
   safeMode = true,
   liveLines,
   liveLogs = {},

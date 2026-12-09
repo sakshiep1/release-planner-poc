@@ -187,7 +187,7 @@ Configure in `config.json`:
 |-----|---------|
 | `zstream.repo_dirs.jetstack-cert-manager` | Local clone of `openshift/jetstack-cert-manager` |
 | `zstream.fork_remote` | Remote in that clone pointing at your fork (default `fork`) |
-| `zstream.rebase_pr_components` | Components with a button (default `["cert-manager"]`; istio-csr normally uses dependency-bump PRs) |
+| `zstream.rebase_pr_components` | Components with a button (default `["jetstack"]`; istio-csr normally uses dependency-bump PRs) |
 
 In safe mode the button runs `--dry-run` (previews the merge, opens nothing).
 A real rebase PR marks the CVE analysis for re-check.

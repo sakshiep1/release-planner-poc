@@ -468,7 +468,7 @@ export default function ZStreamAutomation({
           run={run}
           stage={s}
           prStages={prStages}
-          prComponents={preflight?.rebase_pr_components ?? ["cert-manager"]}
+          prComponents={preflight?.rebase_pr_components ?? ["jetstack"]}
           safeMode={preflight?.safe_mode ?? true}
           liveLines={logs[logKey("rebase_check", "")] || []}
           liveLogs={logs}
@@ -505,7 +505,7 @@ export default function ZStreamAutomation({
           <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
             {[
               ["Previous version", run.previous_version],
-              ["cert-manager", run.upstream_version],
+              ["jetstack", run.upstream_version],
               ["istio-csr", run.istio_csr_version],
               ["Target date", run.target_date || ""],
             ].map(([label, value]) => (

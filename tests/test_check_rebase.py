@@ -107,7 +107,7 @@ def _config(tmp_path: Path) -> Path:
         }
 
     cfg = {"zstream": {"rebase_repos": {
-        "cert-manager": comp("cert-manager/cert-manager", "CERT_MANAGER_VERSION"),
+        "jetstack": comp("cert-manager/cert-manager", "CERT_MANAGER_VERSION"),
         "istio-csr": comp("cert-manager/istio-csr", "ISTIO_CSR_VERSION"),
     }}}
     path = tmp_path / "config.json"
@@ -168,7 +168,7 @@ class TestMain:
     def test_invalid_minor_rejected(self, monkeypatch, tmp_path):
         cfg = tmp_path / "config.json"
         cfg.write_text(json.dumps({"zstream": {"rebase_repos": {
-            "cert-manager": {"upstream": "cert-manager/cert-manager"}}}}))
+            "jetstack": {"upstream": "cert-manager/cert-manager"}}}}))
         monkeypatch.setattr(check_rebase, "_get", lambda u, t: None)
         monkeypatch.setattr("sys.argv", ["x", "--config", str(cfg), "--minor", "1.18.6"])
         assert check_rebase.main() == 2

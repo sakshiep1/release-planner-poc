@@ -11,10 +11,23 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.sse import sse_broker
+from src.models.branch import ReleaseBranch
+from src.models.cve import CVEEntry
+from src.models.fix import BranchCVE, FixType
 from src.models.zstream import ZStreamRun, ZStreamStage
 from src.services.script_runner import run_script
 
 logger = logging.getLogger(__name__)
+
+# zstream-cve-triage bucket -> CVE Matrix FixType, kept in lockstep with
+# automation/skills/zstream-cve-triage/SKILL.md's own taxonomy table.
+BUCKET_TO_FIX_TYPE: dict[str, FixType] = {
+    "version-bump": FixType.VERSION_BUMP,
+    "trivial-backport": FixType.TRIVIAL_BACKPORT,
+    "non-trivial-backport": FixType.NON_TRIVIAL_BACKPORT,
+    "needs-review": FixType.NEEDS_REVIEW,
+    "not-affected": FixType.NOT_APPLICABLE,
+}
 
 # Stage status values
 NOT_STARTED = "not_started"
@@ -61,8 +74,12 @@ STAGES: tuple[StageDef, ...] = (
         script_key="rebase_check",
         # rebase-operand.sh: merge the upstream patch tag into the operand
         # fork's release-X.Y and open the PR (jetstack-cert-manager#53 style).
+        # "jetstack" (not "cert-manager") names the jetstack-cert-manager
+        # fork component — matches versions.jetstack-cert-manager in the
+        # release-state schema and avoids confusion with the operator /
+        # istio-csr / trust-manager components, which also say "cert-manager".
         actions=(
-            ("pr_cert-manager", "Rebase PR · cert-manager", "rebase_pr"),
+            ("pr_jetstack", "Rebase PR · jetstack", "rebase_pr"),
             ("pr_istio-csr", "Rebase PR · istio-csr", "rebase_pr"),
         ),
     ),
@@ -91,7 +108,7 @@ STAGES: tuple[StageDef, ...] = (
         "group",
         4,
         sub_stages=(
-            ("sync_deps_cert-manager", "Sync deps · cert-manager", "sync_operand_deps"),
+            ("sync_deps_jetstack", "Sync deps · jetstack", "sync_operand_deps"),
             ("sync_deps_istio-csr", "Sync deps · istio-csr", "sync_operand_deps"),
             ("pr", "Open version PR", "version_bump"),
         ),
@@ -134,7 +151,7 @@ OPTIONAL_STAGE_KEYS = frozenset(s.key for s in STAGES if s.optional)
 # (bump-operator-version.sh) works from the release branch on its own, so it
 # never blocks the PR step or anything after it.
 OPTIONAL_SUB_STAGES = frozenset({
-    ("version_bump", "sync_deps_cert-manager"),
+    ("version_bump", "sync_deps_jetstack"),
     ("version_bump", "sync_deps_istio-csr"),
 })
 
@@ -164,7 +181,7 @@ def stage_title(sdef: StageDef, sub_key: str = "") -> str:
 
 # Fork repo (repo_dirs key) for each rebase-PR component.
 REBASE_PR_REPOS: dict[str, str] = {
-    "cert-manager": "jetstack-cert-manager",
+    "jetstack": "jetstack-cert-manager",
     "istio-csr": "cert-manager-istio-csr",
 }
 
@@ -396,7 +413,7 @@ def rebase_target(run: ZStreamRun, component: str) -> str:
     Only returned when it is a newer patch on the same X.Y line as the pinned
     version recorded by the rebase check.
     """
-    if component == "cert-manager":
+    if component == "jetstack":
         new, cur = run.upstream_version, run.previous_upstream_version
     elif component == "istio-csr":
         new, cur = run.istio_csr_version, run.previous_istio_csr_version
@@ -684,7 +701,7 @@ async def _apply_post_stage_effects(
                 continue
             name = comp.get("name", "")
             latest, current = zstream_target(comp)
-            if name == "cert-manager":
+            if name == "jetstack":
                 run.upstream_version = _keep_on_line(
                     latest, run.upstream_version, current
                 )
@@ -724,9 +741,73 @@ async def _apply_post_stage_effects(
         if isinstance(buckets, dict):
             run.cve_buckets_json = json.dumps(buckets)
             logger.info("Stored %d CVE buckets for %s", len(buckets), run.version)
+            await _write_back_cve_buckets(db, run, buckets)
         return
 
     return
+
+
+async def _write_back_cve_buckets(
+    db: AsyncSession, run: ZStreamRun, buckets: dict[str, list]
+) -> None:
+    """Push the zstream-cve-triage buckets onto the CVE Matrix's BranchCVE.fix_type.
+
+    The triage skill's 5 buckets mirror the dashboard's own FixType taxonomy
+    (see automation/skills/zstream-cve-triage/SKILL.md), so a CVE that was
+    actually triaged here should show that triage result in the CVE Matrix
+    instead of (or in addition to) the deterministic fix_classifier guess.
+    Only CVEs this run's bucket output actually covers are touched; every
+    other BranchCVE row for the branch is left as the heuristic classifier
+    left it. Matches on run.branch_name, the same branch the matrix filters
+    on (see src/api/v1/matrix.py).
+    """
+    if not run.branch_name:
+        return
+
+    # cve_id -> bucket, from the {bucket: [cve_id, ...]} artifact.
+    cve_to_bucket: dict[str, str] = {}
+    for bucket, cve_ids in buckets.items():
+        if not isinstance(cve_ids, list):
+            continue
+        for cve_id in cve_ids:
+            if isinstance(cve_id, str):
+                cve_to_bucket[cve_id] = bucket
+    if not cve_to_bucket:
+        return
+
+    branch_result = await db.execute(
+        select(ReleaseBranch).where(ReleaseBranch.name == run.branch_name)
+    )
+    branch = branch_result.scalar_one_or_none()
+    if branch is None:
+        return
+
+    cves_result = await db.execute(
+        select(CVEEntry).where(CVEEntry.cve_id.in_(cve_to_bucket.keys()))
+    )
+    cve_by_db_id = {cve.id: cve.cve_id for cve in cves_result.scalars().all()}
+    if not cve_by_db_id:
+        return
+
+    bcves_result = await db.execute(
+        select(BranchCVE).where(
+            BranchCVE.branch_id == branch.id,
+            BranchCVE.cve_id.in_(cve_by_db_id.keys()),
+        )
+    )
+    updated = 0
+    for bcve in bcves_result.scalars().all():
+        cve_id = cve_by_db_id.get(bcve.cve_id)
+        bucket = cve_to_bucket.get(cve_id or "")
+        fix_type = BUCKET_TO_FIX_TYPE.get(bucket or "")
+        if fix_type is not None and bcve.fix_type != fix_type:
+            bcve.fix_type = fix_type
+            updated += 1
+    if updated:
+        logger.info(
+            "Wrote back %d triaged fix_type(s) to the CVE Matrix for %s",
+            updated, run.branch_name,
+        )
 
 
 async def reset_run(db: AsyncSession, run: ZStreamRun, keep_versions: bool = True) -> None:

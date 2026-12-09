@@ -29,7 +29,7 @@ def _settings():
 
     cfg = AppConfig()
     cfg.zstream.rebase_repos = {
-        "cert-manager": {"downstream": "openshift/cert-manager-operator"}
+        "jetstack": {"downstream": "openshift/cert-manager-operator"}
     }
     return cfg
 

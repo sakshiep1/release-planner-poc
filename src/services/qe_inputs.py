@@ -36,6 +36,7 @@ COMPONENTS: tuple[tuple[str, str, str], ...] = (
         "jetstack-cert-manager",
     ),
     ("cert-manager-istio-csr", "cert-manager-istio-csr-rhel9", "cert-manager-istio-csr"),
+    ("cert-manager-trust-manager", "cert-manager-trust-manager-rhel9", "cert-manager-trust-manager"),
 )
 
 # Component name -> short key used in phases.stage_green.staged_digests, the
@@ -47,6 +48,7 @@ STAGE_GREEN_KEY: dict[str, str] = {
     "jetstack-cert-manager": "jetstack",
     "jetstack-cert-manager-acmesolver": "acmesolver",
     "cert-manager-istio-csr": "istio-csr",
+    "cert-manager-trust-manager": "trust-manager",
 }
 
 PROD_REGISTRY_DEFAULT = "registry.redhat.io"
@@ -138,14 +140,24 @@ def derive_qe_inputs(version: str) -> dict:
     )
 
     # Per-OCP staged index images (FBC), keyed by ocp_version from qe.clusters.
-    cluster_by_ocp = {}
+    # platform/kubeconfig come from the same rows — they are pasted into
+    # release-state.yaml by the user and consumed by the upgrade/e2e steps.
+    cluster_by_ocp: dict[str, dict] = {}
     for item in qe.get("clusters") or []:
         if isinstance(item, dict) and item.get("ocp_version"):
-            cluster_by_ocp[str(item["ocp_version"])] = _clean(item.get("staged_index_image"))
+            cluster_by_ocp[str(item["ocp_version"])] = item
     index_images = []
     for cat in catalog_versions:
         ocp = cat.lstrip("v")
-        index_images.append({"ocp": ocp, "image": cluster_by_ocp.get(ocp, "")})
+        cluster = cluster_by_ocp.get(ocp, {})
+        index_images.append(
+            {
+                "ocp": ocp,
+                "image": _clean(cluster.get("staged_index_image")),
+                "platform": _clean(cluster.get("platform")),
+                "kubeconfig": _clean(cluster.get("kubeconfig")),
+            }
+        )
 
     return {
         "version": operator_new.lstrip("v"),
@@ -194,18 +206,26 @@ def save_qe_inputs(version: str, inputs: dict) -> Path:
     if bundle_digest:
         qe["bundle_digest"] = bundle_digest
 
-    # Per-OCP staged index images feed the (later) upgrade step via qe.clusters.
+    # Per-OCP staged index images feed the upgrade/e2e steps via qe.clusters.
+    # platform/kubeconfig are pasted by the user straight into release-state.yaml;
+    # the form does not edit them, so preserve any existing values (the form
+    # sends them back unchanged — and empty rows must not wipe what is saved).
+    existing_clusters: dict[str, dict] = {}
+    for item in qe.get("clusters") or []:
+        if isinstance(item, dict) and item.get("ocp_version"):
+            existing_clusters[str(item["ocp_version"])] = item
     clusters = []
     for item in inputs.get("index_images") or []:
         ocp = _clean(item.get("ocp"))
         image = _clean(item.get("image"))
         if ocp and image:
+            prev_c = existing_clusters.get(ocp, {})
             clusters.append(
                 {
                     "ocp_version": ocp,
-                    "platform": "",
+                    "platform": _clean(item.get("platform")) or _clean(prev_c.get("platform")),
                     "staged_index_image": image,
-                    "kubeconfig": "",
+                    "kubeconfig": _clean(item.get("kubeconfig")) or _clean(prev_c.get("kubeconfig")),
                 }
             )
     if clusters:
@@ -457,6 +477,190 @@ def resolve_from_catalog(version: str) -> dict:
         "previous_version": prev,
         "components": components,
         "source_catalog": source_cat,
+        "warnings": warnings,
+    }
+
+
+# --- Resolve stage images from an ART FBC index -------------------------
+#
+# The "Get stage images" button: given the ART FBC index image(s) pasted in the
+# QE form (one per OCP version), extract catalog.yaml from the index, read the
+# NEW version's bundle entry (staged `to` images + bundle digest) and the
+# PREVIOUS version's entry (prod `from` images), and hand both back for the
+# form to autofill. Requires `oc` on PATH and quay auth (podman login quay.io /
+# oc registry login) on the backend host.
+
+FBC_PACKAGE_DIR = "configs/openshift-cert-manager-operator"
+
+
+def _extract_fbc_catalog(index_image: str) -> str:
+    """`oc image extract` catalog.yaml out of an FBC index; return its text."""
+    import tempfile
+
+    if not index_image.strip():
+        raise RuntimeError("no FBC index image given — paste one per OCP version first")
+    with tempfile.TemporaryDirectory(prefix="fbc-extract-") as tmp:
+        dest = Path(tmp)
+        try:
+            proc = subprocess.run(
+                [
+                    "oc", "image", "extract", index_image,
+                    "--path", f"/{FBC_PACKAGE_DIR}/catalog.yaml:{dest}",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=180,
+            )
+        except FileNotFoundError as exc:
+            raise RuntimeError("oc CLI is not installed on the backend host") from exc
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError("oc image extract timed out (180s)") from exc
+        if proc.returncode != 0:
+            err = (proc.stderr or proc.stdout or "").strip()[:400]
+            raise RuntimeError(
+                f"oc image extract failed for {index_image} — check quay auth "
+                f"(podman login quay.io / oc registry login) and the digest: {err}"
+            )
+        catalog = dest / "catalog.yaml"
+        if not catalog.is_file():
+            raise RuntimeError(
+                f"catalog.yaml not found in {index_image} at /{FBC_PACKAGE_DIR}/ "
+                "— is this a cert-manager ART FBC index?"
+            )
+        return catalog.read_text()
+
+
+def _parse_fbc_entries(text: str) -> dict[str, dict]:
+    """{version: {image, digests:{repo: digest}}} from a rendered FBC catalog."""
+    entries: dict[str, dict] = {}
+    for doc in yaml.safe_load_all(text):
+        if not isinstance(doc, dict):
+            continue
+        name = _clean(doc.get("name"))
+        if not name.startswith("cert-manager-operator.v"):
+            continue
+        ver = name[len("cert-manager-operator.v"):]
+        entries[ver] = {
+            "image": _clean(doc.get("image")),
+            "digests": _component_digests(doc),
+        }
+    return entries
+
+
+def _stage_sanity_check(images: list[str]) -> list[str]:
+    """skopeo-inspect each staged image; return MISS warnings (non-fatal)."""
+    warnings: list[str] = []
+    for image in images:
+        try:
+            proc = subprocess.run(
+                ["skopeo", "inspect", f"docker://{image}"],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+        except (FileNotFoundError, subprocess.TimeoutExpired):
+            return warnings  # skopeo missing/slow — sanity check is optional
+        if proc.returncode != 0:
+            warnings.append(f"{image.rsplit('/', 1)[-1]}: not found on stage (or no login)")
+    return warnings
+
+
+def resolve_stage_images(version: str, index_images: list[dict] | None = None) -> dict:
+    """Fill the compare to/from pairs + bundle digest from the ART FBC index.
+
+    `index_images` is the form's per-OCP FBC list ([{ocp, image}, ...]); when
+    omitted, the staged index images saved in release-state.yaml are used.
+    The first non-empty index is extracted (every per-OCP index references the
+    same bundle for a z-stream).
+    """
+    data = _load(version)
+    versions = data.get("versions") if isinstance(data.get("versions"), dict) else {}
+    new_version = (
+        _clean(_dig(versions, "cert-manager-operator", "new")).lstrip("v")
+        or version.lstrip("v")
+    )
+    state_prev = _clean(_dig(versions, "cert-manager-operator", "current")).lstrip("v")
+
+    cc = data.get("cve_compare") if isinstance(data.get("cve_compare"), dict) else {}
+    prod_reg = _clean(cc.get("prod_registry")) or PROD_REGISTRY_DEFAULT
+    stage_reg = _clean(cc.get("stage_registry")) or STAGE_REGISTRY_DEFAULT
+
+    candidates = []
+    for item in index_images or []:
+        if isinstance(item, dict):
+            img = _clean(item.get("image"))
+            if img:
+                candidates.append(img)
+    if not candidates:
+        qe = data.get("qe") if isinstance(data.get("qe"), dict) else {}
+        for item in qe.get("clusters") or []:
+            if isinstance(item, dict):
+                img = _clean(item.get("staged_index_image"))
+                if img:
+                    candidates.append(img)
+    if not candidates:
+        raise RuntimeError(
+            "no FBC index images — paste the per-OCP art-fbc pullspecs "
+            "(from the shipment MR components field) and save first"
+        )
+
+    source_index = candidates[0]
+    entries = _parse_fbc_entries(_extract_fbc_catalog(source_index))
+    if not entries:
+        raise RuntimeError(f"no cert-manager-operator bundle entries in {source_index}")
+    if new_version not in entries:
+        avail = ", ".join(sorted(entries, key=_ver_tuple)[-5:])
+        raise RuntimeError(
+            f"v{new_version} not found in the FBC ({source_index}). "
+            f"Versions present include: {avail}"
+        )
+
+    # Previous version: the state's recorded current, else the highest entry
+    # strictly below the new version (z-stream ordering).
+    prev = state_prev if state_prev in entries else ""
+    if not prev:
+        older = [v for v in entries if _ver_tuple(v) < _ver_tuple(new_version)]
+        prev = max(older, key=_ver_tuple) if older else ""
+    if not prev:
+        raise RuntimeError(
+            f"could not determine the previous version: no versions.*.current "
+            f"and no entry below v{new_version} in the FBC"
+        )
+
+    new_entry, prev_entry = entries[new_version], entries[prev]
+
+    components = []
+    to_images: list[str] = []
+    warnings: list[str] = []
+    for name, repo_name, _vkey in COMPONENTS:
+        to_digest = new_entry["digests"].get(repo_name)
+        from_digest = prev_entry["digests"].get(repo_name)
+        if to_digest:
+            to_image = f"{stage_reg}/cert-manager/{repo_name}@{to_digest}"
+            to_images.append(to_image)
+        else:
+            to_image = ""
+            warnings.append(f"{name}: no {repo_name} image in the v{new_version} FBC entry")
+        if from_digest:
+            from_image = f"{prod_reg}/cert-manager/{repo_name}@{from_digest}"
+        else:
+            from_image = ""
+            warnings.append(f"{name}: no {repo_name} image in the v{prev} FBC entry")
+        components.append({"name": name, "from_image": from_image, "to_image": to_image})
+
+    bundle_digest = ""
+    bundle_image = new_entry.get("image") or ""
+    if "@" in bundle_image:
+        bundle_digest = bundle_image.split("@", 1)[1]
+
+    # Metadata-only sanity check against the stage registry (non-fatal).
+    warnings += _stage_sanity_check(to_images)
+
+    return {
+        "previous_version": prev,
+        "bundle_digest": bundle_digest,
+        "components": components,
+        "source_index": source_index,
         "warnings": warnings,
     }
 

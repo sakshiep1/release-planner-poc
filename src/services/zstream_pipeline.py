@@ -5,6 +5,7 @@ import json
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from pathlib import Path
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -25,6 +26,9 @@ BUCKET_TO_FIX_TYPE: dict[str, FixType] = {
     "version-bump": FixType.VERSION_BUMP,
     "trivial-backport": FixType.TRIVIAL_BACKPORT,
     "non-trivial-backport": FixType.NON_TRIVIAL_BACKPORT,
+    "needs-secondary-review": FixType.NEEDS_REVIEW,
+    "no-chai-bot-analysis": FixType.NEEDS_REVIEW,
+    # legacy key from runs triaged before the bucket was split/renamed
     "needs-review": FixType.NEEDS_REVIEW,
     "not-affected": FixType.NOT_APPLICABLE,
 }
@@ -127,8 +131,9 @@ STAGES: tuple[StageDef, ...] = (
     StageDef("art_stage_builds", "ART Build & Stage", "manual", 7),
     # QE is split into sequential sub-steps driven by the QE form. CVE compare
     # must pass before verify unlocks (order-based gating via is_unlocked).
-    # Upgrade-path and e2e are deferred; run-qe.sh still runs all four at once
-    # from the CLI.
+    # Upgrade-path and e2e run only on the FIRST OCP version (AWS cluster) and
+    # the LAST OCP version (GCP cluster); each cluster's e2e unlocks after its
+    # own upgrade (see GATE_EXEMPT), so the two clusters can run in parallel.
     StageDef(
         "qe_validation",
         "QE Validation",
@@ -137,6 +142,10 @@ STAGES: tuple[StageDef, ...] = (
         sub_stages=(
             ("cve_compare", "1 · Compare CVEs", "cve_compare"),
             ("verify", "2 · Verify staged release", "verify_staged"),
+            ("upgrade_first", "3 · Upgrade path — first OCP (AWS)", "upgrade_path"),
+            ("upgrade_last", "4 · Upgrade path — last OCP (GCP)", "upgrade_path"),
+            ("e2e_first", "5 · e2e — AWS", "e2e"),
+            ("e2e_last", "6 · e2e — GCP", "e2e"),
         ),
     ),
     StageDef(
@@ -146,6 +155,21 @@ STAGES: tuple[StageDef, ...] = (
 )
 
 OPTIONAL_STAGE_KEYS = frozenset(s.key for s in STAGES if s.optional)
+
+# QE Validation sub-stages are always runnable for testing: they are read-only,
+# --state-driven scripts whose inputs live in release-state.yaml (not in the
+# earlier phases' tracker status). Their numbered order in the panel is a
+# suggested sequence, not a hard gate.
+ALWAYS_UNLOCKED: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("qe_validation", "cve_compare"),
+        ("qe_validation", "verify"),
+        ("qe_validation", "upgrade_first"),
+        ("qe_validation", "upgrade_last"),
+        ("qe_validation", "e2e_first"),
+        ("qe_validation", "e2e_last"),
+    }
+)
 
 # sync-operand-deps.sh is only needed for an operand rebase. The version PR
 # (bump-operator-version.sh) works from the release branch on its own, so it
@@ -378,6 +402,8 @@ def is_unlocked(stage: ZStreamStage, all_stages: list[ZStreamStage]) -> bool:
     """
     if stage.stage_key in OPTIONAL_STAGE_KEYS:
         return True
+    if (stage.stage_key, stage.sub_key) in ALWAYS_UNLOCKED:
+        return True
     return all(
         other.status in TERMINAL_OK
         for other in all_stages
@@ -555,11 +581,120 @@ def build_script_args(
             if release_repo:
                 qe_args += ["--release-repo", release_repo]
             return qe_args + extra
+        if sub in ("upgrade_first", "upgrade_last", "e2e_first", "e2e_last"):
+            return _qe_cluster_args(run, sub, state) + extra
 
     elif key == "shipment_mr":
         args += safe("--dry-run")
 
     return args + extra
+
+
+def _ocp_sort_key(ocp: str) -> tuple[int, ...]:
+    """'4.18' -> (4, 18) for ordering qe.clusters rows."""
+    out: list[int] = []
+    for part in str(ocp).strip().split("."):
+        num = ""
+        for ch in part:
+            if ch.isdigit():
+                num += ch
+            else:
+                break
+        out.append(int(num) if num else 0)
+    return tuple(out)
+
+
+def _qe_cluster_args(run: ZStreamRun, sub: str, state: str) -> list[str]:
+    """Args for one cluster's upgrade-path / e2e sub-stage.
+
+    Reads qe.clusters from release-state.yaml, sorts by OCP version, and picks
+    the FIRST (AWS) and LAST (GCP) cluster — the two QE clusters for a
+    z-stream, per the release flow. Kubeconfig/platform come from the same
+    rows (pasted there by the user).
+    """
+    import yaml
+
+    from src.core.config import get_settings
+    from src.services.release_state import read_state
+
+    cfg = get_settings().zstream
+    repo_dirs = cfg.repo_dirs or {}
+
+    text = read_state(run.version)
+    data = yaml.safe_load(text) if text else {}
+    if not isinstance(data, dict):
+        raise ValueError(f"release-state.yaml unreadable for {run.version}")
+    qe = data.get("qe") if isinstance(data.get("qe"), dict) else {}
+    clusters = [
+        c for c in qe.get("clusters") or []
+        if isinstance(c, dict) and str(c.get("ocp_version") or "").strip()
+    ]
+    if len(clusters) < 2:
+        raise ValueError(
+            "qe.clusters needs at least two entries (first OCP + last OCP) in "
+            "release-state.yaml — paste the cluster rows first"
+        )
+    clusters.sort(key=lambda c: _ocp_sort_key(str(c["ocp_version"])))
+    first, last = clusters[0], clusters[-1]
+    cluster = first if sub.endswith("_first") else last
+    ocp = str(cluster["ocp_version"]).strip()
+    kubeconfig = str(cluster.get("kubeconfig") or "").strip()
+    index_image = str(cluster.get("staged_index_image") or "").strip()
+    if not kubeconfig:
+        raise ValueError(
+            f"no kubeconfig for OCP {ocp} in release-state.yaml qe.clusters — "
+            "paste the cluster kubeconfig path first"
+        )
+    channel = str(qe.get("channel") or run.channel or "").strip()
+
+    if sub.startswith("upgrade_"):
+        if not index_image:
+            raise ValueError(f"no staged_index_image for OCP {ocp} in qe.clusters")
+        # The temp catalog (bundle + channel entry for the new version) is
+        # rendered by run-qe-upgrade.sh into a per-release worktree from the
+        # staged bundle digest — pre-GA the release repo has no such catalog.
+        bundle_digest = str(qe.get("bundle_digest") or "").strip()
+        if not bundle_digest:
+            raise ValueError("no qe.bundle_digest in release-state.yaml")
+        if not bundle_digest.startswith("sha256:"):
+            bundle_digest = f"sha256:{bundle_digest}"
+        release_repo = repo_dirs.get("cert-manager-operator-release")
+        if not release_repo:
+            raise ValueError(
+                "config.json zstream.repo_dirs.cert-manager-operator-release "
+                "is not set — needed to render the temp catalog"
+            )
+        cc = data.get("cve_compare") if isinstance(data.get("cve_compare"), dict) else {}
+        stage_reg = str(cc.get("stage_registry") or "").strip() or "registry.stage.redhat.io"
+        release_id = str(data.get("release") or f"cm-{run.version.lstrip('v')}").strip()
+        from src.services.script_runner import automation_root
+
+        worktree_dir = Path(automation_root()) / "releases" / release_id / "qe-catalog"
+        args = [
+            "--ocp-version", ocp,
+            "--channel", channel,
+            "--staged-index-image", index_image,
+            "--kubeconfig", kubeconfig,
+            "--bundle-image",
+            f"{stage_reg}/cert-manager/cert-manager-operator-bundle@{bundle_digest}",
+            "--release-repo", release_repo,
+            "--worktree-dir", str(worktree_dir),
+            "--new-version", run.version.lstrip("v"),
+            "--no-cleanup",
+        ]
+        return args
+
+    # e2e — platform from the cluster row; first defaults to AWS, last to GCP.
+    platform = str(cluster.get("platform") or "").strip().lower() or (
+        "aws" if sub.endswith("_first") else "gcp"
+    )
+    if platform not in ("aws", "gcp"):
+        raise ValueError(f"unsupported platform '{platform}' for OCP {ocp} (aws|gcp)")
+    args = ["--platform", platform, "--kubeconfig", kubeconfig]
+    operator_repo = repo_dirs.get("cert-manager-operator")
+    if operator_repo:
+        args += ["--repo-dir", operator_repo]
+    return args
 
 
 async def _publish_progress(run: ZStreamRun, stage: ZStreamStage) -> None:
@@ -593,7 +728,20 @@ async def execute_stage(
     await db.commit()
     await _publish_progress(run, stage)
 
-    args = build_script_args(run, stage, extra_args)
+    try:
+        args = build_script_args(run, stage, extra_args)
+    except ValueError as exc:
+        # Bad/missing state inputs (e.g. no kubeconfig pasted into
+        # qe.clusters): fail the stage with the actionable message instead of
+        # leaving it stuck RUNNING inside a background task.
+        stage.exit_code = 2
+        stage.log_text = f"[ERROR] {exc}\n"
+        stage.status = FAILED
+        stage.completed_at = _now()
+        run.updated_at = _now()
+        await db.commit()
+        await _publish_progress(run, stage)
+        return stage
 
     result = await run_script(
         script_key=script_key_for(sdef, stage.sub_key),
@@ -747,15 +895,33 @@ async def _apply_post_stage_effects(
     return
 
 
+# When a CVE's per-component buckets disagree (zstream-cve-triage now buckets
+# per (CVE, component) since one CVE can have a separate Jira ticket per
+# affected component), BranchCVE is still a single row per (branch, CVE) —
+# pick the bucket to surface by this actionable-first priority.
+_BUCKET_WRITEBACK_PRIORITY = (
+    "version-bump",
+    "trivial-backport",
+    "non-trivial-backport",
+    "needs-secondary-review",
+    "no-chai-bot-analysis",
+    "needs-review",  # legacy
+    "not-affected",
+)
+
+
 async def _write_back_cve_buckets(
     db: AsyncSession, run: ZStreamRun, buckets: dict[str, list]
 ) -> None:
     """Push the zstream-cve-triage buckets onto the CVE Matrix's BranchCVE.fix_type.
 
-    The triage skill's 5 buckets mirror the dashboard's own FixType taxonomy
-    (see automation/skills/zstream-cve-triage/SKILL.md), so a CVE that was
-    actually triaged here should show that triage result in the CVE Matrix
-    instead of (or in addition to) the deterministic fix_classifier guess.
+    The triage skill's buckets mirror the dashboard's own FixType taxonomy
+    (see automation/skills/zstream-cve-triage/SKILL.md) for the 5 that have a
+    FixType equivalent, so a CVE that was actually triaged here should show
+    that triage result in the CVE Matrix instead of (or in addition to) the
+    deterministic fix_classifier guess. The 3 buckets with no FixType
+    equivalent (sustaining-tag-needed, go-stdlib-rebuild, not-reachable) are
+    simply not in BUCKET_TO_FIX_TYPE, so they leave fix_type untouched.
     Only CVEs this run's bucket output actually covers are touched; every
     other BranchCVE row for the branch is left as the heuristic classifier
     left it. Matches on run.branch_name, the same branch the matrix filters
@@ -764,15 +930,19 @@ async def _write_back_cve_buckets(
     if not run.branch_name:
         return
 
-    # cve_id -> bucket, from the {bucket: [cve_id, ...]} artifact.
-    cve_to_bucket: dict[str, str] = {}
-    for bucket, cve_ids in buckets.items():
-        if not isinstance(cve_ids, list):
+    # Bucket values are pair ids: "<cve>" (no Jira ticket found) or
+    # "<cve>:<component>". Group by bare cve_id -> {component: bucket} so a
+    # BranchCVE row can be matched on its own component first.
+    by_cve: dict[str, dict[str, str]] = {}
+    for bucket, pair_ids in buckets.items():
+        if not isinstance(pair_ids, list):
             continue
-        for cve_id in cve_ids:
-            if isinstance(cve_id, str):
-                cve_to_bucket[cve_id] = bucket
-    if not cve_to_bucket:
+        for pair_id in pair_ids:
+            if not isinstance(pair_id, str):
+                continue
+            cve_id, _, component = pair_id.partition(":")
+            by_cve.setdefault(cve_id, {})[component] = bucket
+    if not by_cve:
         return
 
     branch_result = await db.execute(
@@ -783,7 +953,7 @@ async def _write_back_cve_buckets(
         return
 
     cves_result = await db.execute(
-        select(CVEEntry).where(CVEEntry.cve_id.in_(cve_to_bucket.keys()))
+        select(CVEEntry).where(CVEEntry.cve_id.in_(by_cve.keys()))
     )
     cve_by_db_id = {cve.id: cve.cve_id for cve in cves_result.scalars().all()}
     if not cve_by_db_id:
@@ -798,7 +968,15 @@ async def _write_back_cve_buckets(
     updated = 0
     for bcve in bcves_result.scalars().all():
         cve_id = cve_by_db_id.get(bcve.cve_id)
-        bucket = cve_to_bucket.get(cve_id or "")
+        per_component = by_cve.get(cve_id or "") or {}
+        if not per_component:
+            continue
+        bucket = per_component.get(bcve.component) or per_component.get("")
+        if bucket is None:
+            for candidate in _BUCKET_WRITEBACK_PRIORITY:
+                if candidate in per_component.values():
+                    bucket = candidate
+                    break
         fix_type = BUCKET_TO_FIX_TYPE.get(bucket or "")
         if fix_type is not None and bcve.fix_type != fix_type:
             bcve.fix_type = fix_type

@@ -23,6 +23,8 @@ from src.schemas.zstream import (
     ReleaseYamlUpdate,
     ResolveCatalogOut,
     ResolveDigestOut,
+    ResolveStageImagesOut,
+    ResolveStageImagesRequest,
     RunStageRequest,
     StageLogOut,
     ZStreamAvailableVersionsOut,
@@ -163,6 +165,7 @@ async def preflight():
         ("trivy", "QE CVE compare (needs >= 0.75)"),
         ("podman", "QE image inspection"),
         ("go", "QE CVE compare (Go stdlib backport check)"),
+        ("oc", "QE: extract the FBC catalog + upgrade-path tests"),
     ]
     checks = [
         {"name": n, "purpose": p, "available": shutil.which(n) is not None}
@@ -592,7 +595,10 @@ async def generate_release_yaml(db: DBSession, version: str):
     Empty run fields are first backfilled from the operator repo and
     ocp-build-data (operand pins, CSV upgrade edge, OCP target versions,
     Go toolchain), so everything knowable before the ART build arrives
-    filled in. Fields the rebase check already set are never overwritten.
+    filled in. Fields the rebase check already set are never overwritten;
+    OCP target versions are additionally ALWAYS refreshed from the live
+    ocp-build-data group.yml, so a stale list from run creation never
+    reaches the state file.
     """
     from src.services import release_state
 
@@ -606,7 +612,13 @@ async def generate_release_yaml(db: DBSession, version: str):
                      "previous_version", "upstream_version", "istio_csr_version"):
             if not (getattr(run, attr, "") or "").strip() and prefill.get(attr):
                 setattr(run, attr, prefill[attr])
-        if not _loads(run.ocp_versions_json, []) and prefill.get("ocp_versions"):
+        # OCP target versions are always refreshed from the live ocp-build-data
+        # group.yml (the same source the release tracker shows and
+        # check-ocp-build-data.sh compares against) — a stale list captured at
+        # run creation must never survive into the state file. Only a non-empty
+        # live result overwrites (prefill degrades to [] offline/on rate limit,
+        # which must not wipe what the run already has).
+        if prefill.get("ocp_versions") and _loads(run.ocp_versions_json, []) != prefill["ocp_versions"]:
             run.ocp_versions_json = json.dumps(prefill["ocp_versions"])
         go_version = prefill.get("go_version", "")
         await db.commit()
@@ -717,3 +729,25 @@ async def resolve_qe_catalog(db: DBSession, version: str):
     except (RuntimeError, FileNotFoundError) as exc:
         raise HTTPException(status_code=422, detail=str(exc))
     return ResolveCatalogOut(**result)
+
+
+@router.post(
+    "/runs/{version}/qe-inputs/resolve-stage-images", response_model=ResolveStageImagesOut
+)
+async def resolve_qe_stage_images(db: DBSession, version: str, req: ResolveStageImagesRequest):
+    """Fill the compare to/from pairs + staged bundle digest from the ART FBC.
+
+    Extracts catalog.yaml from the first pasted FBC index (or the saved
+    qe.clusters staged index images), reads the new version's bundle entry
+    (staged "to" images) and the previous version's entry (prod "from"
+    images). Needs `oc` on PATH and quay auth on the backend host.
+    """
+    run = await _require_run(db, version)
+    from src.services import qe_inputs as qe
+
+    index_images = [i.model_dump() for i in req.index_images] if req.index_images else None
+    try:
+        result = qe.resolve_stage_images(run.version, index_images)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+    return ResolveStageImagesOut(**result)

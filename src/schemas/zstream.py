@@ -203,6 +203,10 @@ class QeIndexImage(BaseModel):
     ocp: str
     # FBC / staged index image for this OCP version (after ART build)
     image: str = ""
+    # Test-cluster platform / kubeconfig pasted into release-state.yaml
+    # (qe.clusters) — consumed by the upgrade/e2e steps, preserved on save.
+    platform: str = ""
+    kubeconfig: str = ""
 
 
 class QeInputs(BaseModel):
@@ -241,4 +245,28 @@ class ResolveCatalogOut(BaseModel):
     components: list[ResolveCatalogComponent] = []
     # which catalog dir the bundle was read from (e.g. v4.18)
     source_catalog: str = ""
+    warnings: list[str] = []
+
+
+class ResolveStageImagesRequest(BaseModel):
+    """Per-OCP FBC index images pasted in the QE form (optional — the saved
+    release-state.yaml qe.clusters rows are used when omitted)."""
+
+    index_images: list[QeIndexImage] = []
+
+
+class ResolveStageImageComponent(BaseModel):
+    name: str
+    from_image: str = ""
+    to_image: str = ""
+
+
+class ResolveStageImagesOut(BaseModel):
+    """Result of the "Get stage images" button: compare to/from pairs and the
+    staged bundle digest, read from the ART FBC index catalog."""
+
+    previous_version: str = ""
+    bundle_digest: str = ""
+    components: list[ResolveStageImageComponent] = []
+    source_index: str = ""
     warnings: list[str] = []

@@ -314,6 +314,10 @@ export interface QeComponentImage {
 export interface QeIndexImage {
   ocp: string;
   image: string;
+  /** Test-cluster platform / kubeconfig, pasted into release-state.yaml
+   * (qe.clusters) — shown read-only; consumed by upgrade/e2e steps. */
+  platform: string;
+  kubeconfig: string;
 }
 
 export interface QeInputs {
@@ -339,6 +343,15 @@ export interface ResolveCatalogOut {
   previous_version: string;
   components: { name: string; from_image: string }[];
   source_catalog: string;
+  warnings: string[];
+}
+
+/** "Get stage images" — to/from compare pairs read from the ART FBC index. */
+export interface ResolveStageImagesOut {
+  previous_version: string;
+  bundle_digest: string;
+  components: { name: string; from_image: string; to_image: string }[];
+  source_index: string;
   warnings: string[];
 }
 

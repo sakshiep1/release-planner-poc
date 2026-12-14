@@ -50,6 +50,7 @@ NO_CLEANUP="false"
 SKIP_AUTH_SETUP="false"
 NAMESPACE="cert-manager-operator"
 CSV_PREFIX=""
+KUBECONFIG_ARG=""
 
 PASS_COUNT=0
 FAIL_COUNT=0
@@ -71,6 +72,7 @@ Optional:
   --timeout              Timeout in seconds for resource waits (default: 600)
   --no-cleanup           Skip cleanup after each path (for debugging)
   --skip-auth-setup      Skip registry auth + IDMS setup (use if already configured)
+  --kubeconfig <path>    Set KUBECONFIG to this path (alternative to the env var)
 
 Environment:
   KUBECONFIG             Must be set to a valid cluster kubeconfig
@@ -111,6 +113,7 @@ parse_args() {
             --timeout) TIMEOUT="$2"; shift 2 ;;
             --no-cleanup) NO_CLEANUP="true"; shift ;;
             --skip-auth-setup) SKIP_AUTH_SETUP="true"; shift ;;
+            --kubeconfig) KUBECONFIG_ARG="$2"; shift 2 ;;
             -h|--help) usage ;;
             *) echo "Unknown option: $1"; usage ;;
         esac
@@ -124,14 +127,28 @@ parse_args() {
         CATALOG_DIR="${REPO_ROOT}/catalogs/v${OCP_VERSION}/catalog/openshift-cert-manager-operator"
     fi
 
+    # Relative --catalog-dir values resolve against REPO_ROOT (RELEASE_REPO)
+    # when they do not exist relative to the current directory — the caller's
+    # cwd is never a reliable base, so try both before failing.
+    if [[ "$CATALOG_DIR" != /* && ! -d "$CATALOG_DIR" && -d "${REPO_ROOT}/${CATALOG_DIR}" ]]; then
+        CATALOG_DIR="${REPO_ROOT}/${CATALOG_DIR}"
+    fi
+
     if [[ ! -d "$CATALOG_DIR" ]]; then
         echo "Error: Catalog directory not found: ${CATALOG_DIR}"
+        echo "       Also tried (RELEASE_REPO-relative): ${REPO_ROOT}/${CATALOG_DIR}"
+        echo "       Set RELEASE_REPO or pass an absolute --catalog-dir."
         exit 1
     fi
 
     # Derive OCP_VERSION from catalog-dir if provided via --catalog-dir
     if [[ -z "$OCP_VERSION" ]]; then
         OCP_VERSION=$(echo "$CATALOG_DIR" | grep -oP 'v\K[0-9]+\.[0-9]+' | head -1)
+    fi
+
+    # --kubeconfig wins over any inherited KUBECONFIG env var.
+    if [[ -n "$KUBECONFIG_ARG" ]]; then
+        export KUBECONFIG="$KUBECONFIG_ARG"
     fi
 }
 

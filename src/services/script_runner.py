@@ -110,6 +110,14 @@ def _build_env() -> dict[str, str]:
     for key, value in mapping.items():
         if value:
             env[key] = value
+    # RELEASE_REPO drives the ART scripts' catalog lookups (verify,
+    # test-upgrade-paths) — always exported when a checkout is configured so
+    # per-stage --kubeconfig flags stay the only cluster-specific input.
+    release_repo = (get_settings().zstream.repo_dirs or {}).get(
+        "cert-manager-operator-release", ""
+    )
+    if release_repo:
+        env["RELEASE_REPO"] = release_repo
     return env
 
 

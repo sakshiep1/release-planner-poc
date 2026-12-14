@@ -2,6 +2,8 @@
 
 `run-qe.sh` is the QE step after ART stage is green. Order: **verify** → **CVE compare** → **upgrade paths** (all clusters in parallel) → **e2e** (all clusters that passed upgrade, in parallel). It writes `releases/<release>/qe-report.md` and `releases/<release>/cve-compare/`. It does not launch a cluster, and it does not approve or merge.
 
+The dashboard QE panel drives the same steps as sub-stages: Compare CVEs → Verify → Upgrade path (first OCP / AWS + last OCP / GCP, both with `--no-cleanup`) → e2e (per cluster, each unlocking after its own upgrade). The **Get stage images** button (`qe-inputs/resolve-stage-images` API) extracts `catalog.yaml` from a pasted ART FBC index and autofills the staged `to` digests, the previous prod `from` digests, and the bundle digest. `run-e2e.sh` wraps `make test-e2e` with the platform-correct Ginkgo filter (`--platform aws|gcp --kubeconfig <path> --repo-dir <operator checkout>`). Cluster kubeconfigs and platforms live in `release-state.yaml → qe.clusters`.
+
 | Script | Role |
 |--------|------|
 | `verify-staged-release.sh` | Offline bundle, channel, and digest checks (`RELEASE_REPO`). |

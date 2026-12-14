@@ -28,3 +28,7 @@ web/dist/
 
 # Reports
 release-plan.md
+
+# QE per-release artifacts — temp catalog worktree + run logs (never commit)
+automation/releases/*/qe-catalog/
+automation/releases/**/*.log

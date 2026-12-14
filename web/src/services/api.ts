@@ -23,6 +23,7 @@ import type {
   QeInputs,
   QeResultOut,
   ResolveCatalogOut,
+  ResolveStageImagesOut,
 } from "../types";
 
 const BASE = "/api/v1";
@@ -329,6 +330,25 @@ export const api = {
     const res = await fetch(
       `${BASE}/zstream/runs/${encodeURIComponent(version)}/qe-inputs/resolve-catalog`,
       { method: "POST" },
+    );
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new Error(body.detail || `${res.status} ${res.statusText}`);
+    }
+    return res.json();
+  },
+
+  resolveQeStageImages: async (
+    version: string,
+    indexImages?: { ocp: string; image: string }[],
+  ): Promise<ResolveStageImagesOut> => {
+    const res = await fetch(
+      `${BASE}/zstream/runs/${encodeURIComponent(version)}/qe-inputs/resolve-stage-images`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ index_images: indexImages ?? [] }),
+      },
     );
     if (!res.ok) {
       const body = await res.json().catch(() => ({}));

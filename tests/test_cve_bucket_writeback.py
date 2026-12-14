@@ -50,7 +50,9 @@ class TestBucketToFixTypeMapping:
             "version-bump": FixType.VERSION_BUMP,
             "trivial-backport": FixType.TRIVIAL_BACKPORT,
             "non-trivial-backport": FixType.NON_TRIVIAL_BACKPORT,
-            "needs-review": FixType.NEEDS_REVIEW,
+            "needs-secondary-review": FixType.NEEDS_REVIEW,
+            "no-chai-bot-analysis": FixType.NEEDS_REVIEW,
+            "needs-review": FixType.NEEDS_REVIEW,  # legacy key still maps
             "not-affected": FixType.NOT_APPLICABLE,
         }
 
@@ -108,7 +110,7 @@ class TestWriteBackCveBuckets:
                     "version-bump": ["CVE-2026-1"],
                     "trivial-backport": [],
                     "non-trivial-backport": ["CVE-2026-2"],
-                    "needs-review": [],
+                    "needs-secondary-review": [],
                     "not-affected": ["CVE-2026-3"],
                 }
                 await pipeline._write_back_cve_buckets(session, run, buckets)
@@ -161,6 +163,82 @@ class TestWriteBackCveBuckets:
                 by_cve_db_id = {b.cve_id: b for b in result.scalars().all()}
                 assert by_cve_db_id[bcves["CVE-2026-1"].cve_id].fix_type == FixType.VERSION_BUMP
                 assert by_cve_db_id[bcves["CVE-2026-9"].cve_id].fix_type == FixType.NEEDS_REVIEW
+
+        _run(_do())
+
+    def test_pair_id_buckets_strip_component_suffix(self, tmp_path):
+        """zstream-cve-triage now buckets as '<cve>:<component>' pair ids —
+        writeback must still match these against the bare CVEEntry.cve_id."""
+        self._setup(tmp_path)
+
+        async def _do():
+            from types import SimpleNamespace
+
+            from src.db.engine import get_session_factory, init_db
+            from src.models.fix import FixType
+
+            await init_db()
+            factory = get_session_factory()
+
+            async with factory() as session:
+                branch, bcves = await self._seed(
+                    session, "cert-manager-1.20", ["CVE-2026-1"],
+                )
+                await session.commit()
+
+                run = SimpleNamespace(branch_name="cert-manager-1.20", version="1.20.2")
+                buckets = {"version-bump": ["CVE-2026-1:operator"]}
+                await pipeline._write_back_cve_buckets(session, run, buckets)
+                await session.commit()
+
+                from sqlalchemy import select
+                from src.models.fix import BranchCVE
+
+                result = await session.execute(
+                    select(BranchCVE).where(BranchCVE.branch_id == branch.id)
+                )
+                by_cve_db_id = {b.cve_id: b for b in result.scalars().all()}
+                assert by_cve_db_id[bcves["CVE-2026-1"].cve_id].fix_type == FixType.VERSION_BUMP
+
+        _run(_do())
+
+    def test_pair_id_buckets_prefer_actionable_when_components_disagree(self, tmp_path):
+        """One CVE, two components with different verdicts: since BranchCVE is
+        still one row per (branch, CVE), the actionable bucket should win over
+        needs-secondary-review/not-affected rather than being silently dropped."""
+        self._setup(tmp_path)
+
+        async def _do():
+            from types import SimpleNamespace
+
+            from src.db.engine import get_session_factory, init_db
+            from src.models.fix import FixType
+
+            await init_db()
+            factory = get_session_factory()
+
+            async with factory() as session:
+                branch, bcves = await self._seed(
+                    session, "cert-manager-1.20", ["CVE-2026-1"],
+                )
+                await session.commit()
+
+                run = SimpleNamespace(branch_name="cert-manager-1.20", version="1.20.2")
+                buckets = {
+                    "version-bump": ["CVE-2026-1:jetstack"],
+                    "needs-secondary-review": ["CVE-2026-1:trust-manager"],
+                }
+                await pipeline._write_back_cve_buckets(session, run, buckets)
+                await session.commit()
+
+                from sqlalchemy import select
+                from src.models.fix import BranchCVE
+
+                result = await session.execute(
+                    select(BranchCVE).where(BranchCVE.branch_id == branch.id)
+                )
+                by_cve_db_id = {b.cve_id: b for b in result.scalars().all()}
+                assert by_cve_db_id[bcves["CVE-2026-1"].cve_id].fix_type == FixType.VERSION_BUMP
 
         _run(_do())
 

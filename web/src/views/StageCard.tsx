@@ -69,7 +69,7 @@ export default function StageCard({
   const running = stage.status === "running";
   const ran = stage.status === "completed" || stage.status === "failed";
 
-  const trigger = async (force: boolean) => {
+  const trigger = async (force = false) => {
     setBusy(true);
     setErr(null);
     try {
@@ -148,7 +148,7 @@ export default function StageCard({
                 <button
                   className={btnPrimary}
                   disabled={busy || running || !stage.unlocked}
-                  onClick={() => trigger(false)}
+                  onClick={() => trigger()}
                 >
                   {running ? "Running…" : ran ? "Re-run" : "Run"}
                 </button>

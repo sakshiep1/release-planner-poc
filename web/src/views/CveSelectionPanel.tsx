@@ -12,13 +12,26 @@ const SEV_ORDER: Record<string, number> = {
 };
 
 // Display order for the triage buckets (matches the zstream-cve-triage skill).
+// Entries are "<cve>" (no Jira ticket found) or "<cve>:<component>" (one per
+// affected component — the same CVE commonly has a separate Jira ticket per
+// component, e.g. operator / jetstack / istio-csr / trust-manager).
 const BUCKET_ORDER = [
   "version-bump",
   "trivial-backport",
   "non-trivial-backport",
-  "needs-review",
+  "sustaining-tag-needed",
+  "go-stdlib-rebuild",
+  "not-reachable",
   "not-affected",
+  "no-chai-bot-analysis",
+  "needs-secondary-review",
 ];
+
+// Human-readable labels for the buckets (kebab-case ids read poorly inline).
+const BUCKET_LABELS: Record<string, string> = {
+  "no-chai-bot-analysis": "no chai-bot analysis",
+  "needs-secondary-review": "needs secondary review",
+};
 
 const SEV_CLS: Record<string, string> = {
   CRITICAL: "text-red-400",
@@ -408,34 +421,56 @@ export default function CveSelectionPanel({
               <h3 className="text-xs font-bold text-terminal-muted uppercase tracking-wider mb-1">
                 CVE buckets
               </h3>
-              <div className="grid gap-2 sm:grid-cols-2">
-                {BUCKET_ORDER.filter((b) => (run.cve_buckets[b] || []).length > 0).map(
-                  (bucket) => (
-                    <div
-                      key={bucket}
-                      className="bg-terminal-bg border border-terminal-border rounded p-2"
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-bold text-terminal-accent">
-                          {bucket}
-                        </span>
-                        <span className="text-[10px] text-terminal-muted">
-                          {(run.cve_buckets[bucket] || []).length}
-                        </span>
-                      </div>
-                      <div className="mt-1 flex flex-wrap gap-1">
-                        {(run.cve_buckets[bucket] || []).map((cve) => (
-                          <span
-                            key={cve}
-                            className="text-[10px] font-mono text-terminal-text bg-terminal-surface/60 rounded px-1.5 py-0.5"
-                          >
-                            {cve}
+              <div className="space-y-2">
+                {/* Every bucket, one below the other — empty ones show "0
+                    CVEs" instead of being hidden, so the full taxonomy is
+                    always visible. */}
+                {(() => {
+                  // Runs triaged before the split/renamed buckets stored the
+                  // old "needs-review" key — fold it into the new one.
+                  const stored = { ...(run.cve_buckets || {}) };
+                  if (Array.isArray(stored["needs-review"])) {
+                    stored["needs-secondary-review"] = [
+                      ...(stored["needs-secondary-review"] || []),
+                      ...stored["needs-review"],
+                    ];
+                    delete stored["needs-review"];
+                  }
+                  return BUCKET_ORDER.map((bucket) => {
+                    const cves = stored[bucket] || [];
+                    return (
+                      <div
+                        key={bucket}
+                        className="bg-terminal-bg border border-terminal-border rounded p-2"
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-bold text-terminal-accent">
+                            {BUCKET_LABELS[bucket] || bucket}
                           </span>
-                        ))}
+                          <span className="text-[10px] text-terminal-muted">
+                            {cves.length} {cves.length === 1 ? "CVE" : "CVEs"}
+                          </span>
+                        </div>
+                        {cves.length === 0 ? (
+                          <p className="mt-1 text-[11px] text-terminal-muted italic">
+                            0 CVEs
+                          </p>
+                        ) : (
+                          <div className="mt-1 flex flex-wrap gap-1">
+                            {cves.map((cve) => (
+                              <span
+                                key={cve}
+                                className="text-[10px] font-mono text-terminal-text bg-terminal-surface/60 rounded px-1.5 py-0.5"
+                              >
+                                {cve}
+                              </span>
+                            ))}
+                          </div>
+                        )}
                       </div>
-                    </div>
-                  ),
-                )}
+                    );
+                  });
+                })()}
               </div>
             </div>
           )}

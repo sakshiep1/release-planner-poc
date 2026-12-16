@@ -24,6 +24,71 @@ logger = logging.getLogger(__name__)
 ARTIFACT_PREFIX = "::artifact::"
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
+# Running script processes, keyed by (version, stage_key, sub_key) — the Stop
+# button resolves the handle here and kills the whole process group.
+_RUNNING: dict[tuple[str, str, str], asyncio.subprocess.Process] = {}
+# Stages the user asked to stop; consumed by execute_stage to reset the stage
+# to not_started instead of recording a failure.
+_STOP_REQUESTED: set[tuple[str, str, str]] = set()
+
+
+def _stage_key(version: str, stage_key: str, sub_key: str) -> tuple[str, str, str]:
+    return (version or "", stage_key or "", sub_key or "")
+
+
+def is_running(version: str, stage_key: str, sub_key: str = "") -> bool:
+    return _stage_key(version, stage_key, sub_key) in _RUNNING
+
+
+async def stop_script(version: str, stage_key: str, sub_key: str = "") -> bool:
+    """Stop a running stage script. Returns False when it is not running.
+
+    Scripts run in their own process group (start_new_session), so killing the
+    group takes down the whole tree (bash -> make -> go test) — killing only
+    the parent would orphan the children.
+    """
+    import signal
+
+    key = _stage_key(version, stage_key, sub_key)
+    proc = _RUNNING.get(key)
+    if proc is None:
+        return False
+    _STOP_REQUESTED.add(key)
+
+    def _kill(sig: int) -> None:
+        try:
+            os.killpg(proc.pid, sig)
+        except (ProcessLookupError, PermissionError, OSError):
+            try:  # process may have died between the check and the signal
+                proc.send_signal(sig)
+            except (ProcessLookupError, PermissionError, OSError):
+                pass
+
+    _kill(signal.SIGTERM)
+    try:
+        await asyncio.wait_for(proc.wait(), timeout=5)
+        return True
+    except asyncio.TimeoutError:
+        pass
+    _kill(signal.SIGKILL)
+    try:
+        await asyncio.wait_for(proc.wait(), timeout=5)
+    except asyncio.TimeoutError:
+        try:
+            proc.kill()
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
+    return True
+
+
+def pop_stop_requested(version: str, stage_key: str, sub_key: str = "") -> bool:
+    """Consume the stop-requested flag for a stage (True once)."""
+    key = _stage_key(version, stage_key, sub_key)
+    if key in _STOP_REQUESTED:
+        _STOP_REQUESTED.discard(key)
+        return True
+    return False
+
 # Shell scripts colourise their output; strip the escapes so the UI can
 # render its own styling from the [LEVEL] tag instead.
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -188,12 +253,16 @@ async def run_script(
             env=_build_env(),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
+            start_new_session=True,  # own process group: Stop can kill the tree
         )
     except Exception as exc:  # noqa: BLE001 - surface any spawn failure to the UI
         msg = f"Failed to start script: {exc}"
         logger.error(msg)
         await emit(msg, "error")
         return {"exit_code": 126, "log": "\n".join(lines + [msg]) + "\n", "artifacts": {}}
+
+    key = _stage_key(version, stage_key, sub_key)
+    _RUNNING[key] = proc
 
     async def _pump() -> None:
         assert proc.stdout is not None
@@ -216,14 +285,22 @@ async def run_script(
                 on_line(line)
             await emit(line, line_level(line))
 
+    exit_code: int = 0
     try:
-        await asyncio.wait_for(_pump(), timeout=cfg.timeout_s)
-        exit_code = await asyncio.wait_for(proc.wait(), timeout=30)
-    except asyncio.TimeoutError:
-        proc.kill()
-        msg = f"Script timed out after {cfg.timeout_s}s"
-        lines.append(msg)
-        await emit(msg, "error")
-        exit_code = 124
+        try:
+            await asyncio.wait_for(_pump(), timeout=cfg.timeout_s)
+            exit_code = await asyncio.wait_for(proc.wait(), timeout=30)
+        except asyncio.TimeoutError:
+            if key in _STOP_REQUESTED:
+                # user-requested stop: the kill already happened in stop_script
+                exit_code = await proc.wait()
+            else:
+                proc.kill()
+                msg = f"Script timed out after {cfg.timeout_s}s"
+                lines.append(msg)
+                await emit(msg, "error")
+                exit_code = 124
+    finally:
+        _RUNNING.pop(key, None)
 
     return {"exit_code": exit_code, "log": "\n".join(lines) + "\n", "artifacts": artifacts}

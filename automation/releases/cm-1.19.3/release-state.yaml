@@ -143,7 +143,7 @@ qe:
   - ocp_version: '4.18'
     platform: ''
     staged_index_image: quay.io/redhat-user-workloads/ocp-art-tenant/art-fbc@sha256:bf14447b7411187d6ec6e08c387bfd07b2e146ef1bdb01a0f96178b192f6fde3
-    kubeconfig: '/home/skini/CERT-MANAGER-WORK/release-planner/clusters/aws/cluster-bot-2026-12-14-054020.kubeconfig'
+    kubeconfig: '/home/skini/CERT-MANAGER-WORK/release-planner/clusters/aws/cluster-bot-2026-12-16-041708.kubeconfig'
   - ocp_version: '4.19'
     platform: ''
     staged_index_image: quay.io/redhat-user-workloads/ocp-art-tenant/art-fbc@sha256:e4e3ec3061f68a11a7a1a86cf98370383b1e3c56bf1f0b76cd040d7fa1cc70ee
@@ -159,5 +159,5 @@ qe:
   - ocp_version: '4.22'
     platform: ''
     staged_index_image: quay.io/redhat-user-workloads/ocp-art-tenant/art-fbc@sha256:bbe1bdc9ce4913f336673412983ec7f1c6dcb9288e5d5f99ec031f0866166f99
-    kubeconfig: '/home/skini/CERT-MANAGER-WORK/release-planner/clusters/gcp/cluster-bot-2026-12-14-054920.kubeconfig'
+    kubeconfig: '/home/skini/CERT-MANAGER-WORK/release-planner/clusters/gcp/cluster-bot-2026-12-15-041009.kubeconfig'
   bundle_digest: sha256:8fa2ad6d300259535313baf9c153a4ced2d0461e200fad84ea5227524f99636f

@@ -55,6 +55,14 @@ done
 }
 [[ -n "$KUBECONFIG_ARG" ]] && export KUBECONFIG="$KUBECONFIG_ARG"
 
+# Hard connectivity check — fail fast when the cluster is gone (expired
+# cluster-bot cluster, wrong path) instead of streaming errors for minutes.
+if ! oc whoami >/dev/null 2>&1; then
+    echo "Error: cannot connect to cluster (KUBECONFIG=$KUBECONFIG) — check the path and that the cluster hasn't expired"
+    exit 1
+fi
+echo "[INFO] Connected to cluster as: $(oc whoami)"
+
 REPO_DIR="${REPO_DIR:-${CERT_MANAGER_OPERATOR_REPO:-}}"
 [[ -z "$REPO_DIR" ]] && {
     echo "Error: no cert-manager-operator checkout — pass --repo-dir or set CERT_MANAGER_OPERATOR_REPO"
@@ -65,10 +73,16 @@ REPO_DIR="${REPO_DIR:-${CERT_MANAGER_OPERATOR_REPO:-}}"
 
 case "$PLATFORM" in
     aws)
-        FILTER='Platform: isSubsetOf {AWS,Generic} && CredentialsMode: isSubsetOf {Mint} && !Feature:ServiceMesh && !TechPreview'
+        # Bare-token label matching (the original ginkgo label-filter grammar):
+        # matches the label strings exactly as written in the test code, e.g.
+        # Label("Platform:AWS", "CredentialsMode:Mint"). Works on every ginkgo
+        # version — release branches pin old ginkgo (e.g. v2.27.5) that cannot
+        # parse the newer attribute ("Platform: AWS") or set-operation
+        # ("Platform: isSubsetOf {...}") dialects.
+        FILTER='(Platform:AWS || Platform:Generic) && CredentialsMode:Mint'
         ;;
     gcp)
-        FILTER='Platform: isSubsetOf {GCP,Generic} && CredentialsMode: isSubsetOf {Mint} && !TechPreview'
+        FILTER='(Platform:GCP || Platform:Generic) && CredentialsMode:Mint'
         ;;
     *)
         echo "Error: unsupported platform '$PLATFORM' (aws|gcp)"
@@ -76,8 +90,21 @@ case "$PLATFORM" in
         ;;
 esac
 
+# Exclusions, added only when the branch's test suite carries the labels.
+if grep -rq 'Feature:ServiceMesh' "${REPO_DIR}/test/e2e/" 2>/dev/null; then
+    FILTER="$FILTER && !Feature:ServiceMesh"
+fi
+if grep -rq 'TechPreview' "${REPO_DIR}/test/e2e/" 2>/dev/null; then
+    FILTER="$FILTER && !TechPreview"
+fi
+
 echo "[INFO] e2e: platform=$PLATFORM KUBECONFIG=$KUBECONFIG repo=$REPO_DIR"
-echo "[INFO] Connected to cluster as: $(oc whoami)"
+echo "[INFO] label filter: $FILTER"
 
 cd "$REPO_DIR"
-make test-e2e E2E_GINKGO_LABEL_FILTER="$FILTER"
+# The Makefile expands $(E2E_GINKGO_LABEL_FILTER) UNQUOTED into its recipe
+# (test-e2e: -ginkgo.label-filter=$(E2E_GINKGO_LABEL_FILTER)), so a filter
+# containing parens/&&/|| would be split by the shell. Embed single quotes in
+# the value itself: after make's expansion the shell sees '...' and passes the
+# filter to go test as one argument.
+make test-e2e E2E_GINKGO_LABEL_FILTER="'${FILTER}'"

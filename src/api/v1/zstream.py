@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 
@@ -406,6 +407,64 @@ async def run_stage(
     background_tasks.add_task(_do_run)
     return {
         "status": "started",
+        "version": version,
+        "stage_key": stage_key,
+        "sub_key": req.sub_key,
+    }
+
+
+@router.post("/runs/{version}/stages/{stage_key}/stop")
+async def stop_stage(
+    db: DBSession,
+    version: str,
+    stage_key: str,
+    req: RunStageRequest,
+):
+    """Stop a running script stage and reset it so it can be re-run.
+
+    Kills the script's whole process group (bash -> make -> go test). The
+    pipeline resets the stage to not_started once the process exits.
+    """
+    from src.services.script_runner import stop_script
+
+    run = await _require_run(db, version)
+    stage, _stages = await _find_stage(db, run, stage_key, req.sub_key)
+    if stage.status != pipeline.RUNNING:
+        raise HTTPException(status_code=409, detail="Stage is not running")
+
+    from src.services.script_runner import is_running
+
+    stopped = await stop_script(run.version, stage_key, req.sub_key)
+    if stopped:
+        return {"status": "stopping", "version": version, "stage_key": stage_key, "sub_key": req.sub_key}
+
+    if is_running(run.version, stage_key, req.sub_key):
+        # Registered between the two checks — a stop raced a completion.
+        raise HTTPException(
+            status_code=409, detail="Stage is no longer running (it may have just finished)"
+        )
+
+    # Not in the registry: either it just finished normally (the background
+    # task completes it momentarily) or the run was orphaned by a backend
+    # restart. Give a normal finish a short window, then reset the stuck row.
+    await asyncio.sleep(3)
+    await db.refresh(stage)
+    if stage.status != pipeline.RUNNING:
+        raise HTTPException(
+            status_code=409, detail="Stage is no longer running (it may have just finished)"
+        )
+    stage.status = pipeline.NOT_STARTED
+    stage.started_at = None
+    stage.completed_at = None
+    stage.exit_code = None
+    stage.log_text = ""
+    stage.artifacts_json = None
+    run.updated_at = pipeline._now()
+    await db.commit()
+    await pipeline._publish_progress(run, stage)
+    return {
+        "status": "reset",
+        "detail": "No live process found (orphaned run); stage reset with logs cleared",
         "version": version,
         "stage_key": stage_key,
         "sub_key": req.sub_key,

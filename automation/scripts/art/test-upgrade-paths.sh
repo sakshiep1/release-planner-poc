@@ -578,9 +578,34 @@ EOF
 
     log_info "Subscription source swapped to staged catalog (channel: ${CHANNEL})"
 
-    # Delete stale InstallPlans from the previous catalog so OLM re-resolves
+    # Delete stale unapproved InstallPlans from the previous catalog so OLM
+    # re-resolves — but never a plan targeting a CSV NEWER than the installed
+    # one: on multi-hop chains (e.g. 1.18.1 -> 1.19.2 -> 1.19.3) OLM generates
+    # the first hop's plan immediately after the swap, and it is NOT stale.
+    local installed_csv
+    installed_csv=$(oc get csv -n "$NAMESPACE" \
+        -o jsonpath="{.items[?(@.status.phase=='Succeeded')].metadata.name}" 2>/dev/null | awk '{print $1}')
     local stale_plans
-    stale_plans=$(oc get installplan -n "$NAMESPACE" -o jsonpath='{.items[?(@.spec.approved==false)].metadata.name}' 2>/dev/null || echo "")
+    stale_plans=$(oc get installplan -n "$NAMESPACE" -o json 2>/dev/null | python3 -c "
+import json, sys
+
+data = json.load(sys.stdin)
+installed = '${installed_csv}'
+
+def vkey(name):
+    out = []
+    for part in str(name).rsplit('.v', 1)[-1].split('.'):
+        num = ''.join(ch for ch in part if ch.isdigit())
+        out.append(int(num) if num else 0)
+    return tuple(out)
+
+for item in data.get('items', []):
+    if item['spec'].get('approved', True):
+        continue
+    csvs = item['spec'].get('clusterServiceVersionNames', []) or []
+    if all(vkey(c) <= vkey(installed) for c in csvs if c):
+        print(item['metadata']['name'])
+" 2>/dev/null || echo "")
     if [[ -n "$stale_plans" ]]; then
         log_info "Deleting stale unapproved InstallPlans: ${stale_plans}"
         for plan in $stale_plans; do
@@ -591,53 +616,49 @@ EOF
     return 0
 }
 
-# Wait for upgrade InstallPlan and approve it
+# Wait for the upgrade to complete, approving InstallPlans as they appear.
+# OLM resolves multi-hop chains (e.g. 1.18.1 -> 1.19.2 -> 1.19.3) ONE hop at a
+# time, and with installPlanApproval=Manual each hop needs approval before the
+# next one resolves. So approve every unapproved plan in the namespace (during
+# an upgrade wait OLM only generates plans along the channel graph toward the
+# head) and finish as soon as the target CSV is installed and healthy.
 approve_upgrade() {
     local target_csv="${CSV_PREFIX}.v${TARGET_VERSION}"
-    log_info "Waiting for upgrade InstallPlan to ${target_csv}..."
+    log_info "Waiting for upgrade to ${target_csv} (approving intermediate hops)..."
 
-    local deadline=$((SECONDS + TIMEOUT))
-    local ip_name=""
+    # Multi-hop chains need several sequential installs; give them 2x TIMEOUT.
+    local deadline=$((SECONDS + TIMEOUT * 2))
     while [[ $SECONDS -lt $deadline ]]; do
-        # Find unapproved install plan that references the target CSV
-        ip_name=$(oc get installplan -n "$NAMESPACE" -o json 2>/dev/null | python3 -c "
+        local pending=""
+        pending=$(oc get installplan -n "$NAMESPACE" -o json 2>/dev/null | python3 -c "
 import json, sys
 data = json.load(sys.stdin)
 for item in data.get('items', []):
     if item['spec'].get('approved', True):
         continue
-    csvs = item['spec'].get('clusterServiceVersionNames', [])
-    if '${target_csv}' in csvs:
-        print(item['metadata']['name'])
-        break
+    print(item['metadata']['name'])
 " 2>/dev/null || echo "")
+        for plan in $pending; do
+            oc patch installplan "$plan" -n "$NAMESPACE" --type merge \
+                -p '{"spec":{"approved":true}}' 2>/dev/null || true
+            log_info "Approved InstallPlan (hop): ${plan}"
+        done
 
-        if [[ -n "$ip_name" ]]; then
-            break
+        if oc get csv "$target_csv" -n "$NAMESPACE" -o jsonpath='{.status.phase}' 2>/dev/null \
+            | grep -q Succeeded; then
+            log_pass "Upgraded to ${target_csv}"
+            return 0
         fi
         sleep 10
     done
 
-    if [[ -z "$ip_name" ]]; then
-        log_fail "Upgrade: No InstallPlan found for ${target_csv} within ${TIMEOUT}s"
-        log_info "Diagnostic: subscription status:"
-        oc get subscription "$OPERATOR_PACKAGE" -n "$NAMESPACE" -o jsonpath='{.status.conditions}' 2>/dev/null | \
-            python3 -c "import json,sys; [print(f\"  {c['type']}: {c['status']} - {c.get('reason','')} {c.get('message','')[:200]}\") for c in json.loads(sys.stdin.read() or '[]')]" 2>/dev/null || true
-        log_info "Diagnostic: install plans:"
-        oc get installplan -n "$NAMESPACE" -o wide 2>/dev/null || true
-        return 1
-    fi
-
-    oc patch installplan "$ip_name" -n "$NAMESPACE" --type merge -p '{"spec":{"approved":true}}'
-    log_info "Approved upgrade InstallPlan: ${ip_name}"
-
-    if ! wait_for_csv "$target_csv"; then
-        log_fail "Upgrade: CSV ${target_csv} did not reach Succeeded"
-        return 1
-    fi
-
-    log_pass "Upgraded to ${target_csv}"
-    return 0
+    log_fail "Upgrade: ${target_csv} did not reach Succeeded within $((TIMEOUT * 2))s"
+    log_info "Diagnostic: subscription status:"
+    oc get subscription "$OPERATOR_PACKAGE" -n "$NAMESPACE" -o jsonpath='{.status.conditions}' 2>/dev/null | \
+        python3 -c "import json,sys; [print(f\"  {c['type']}: {c['status']} - {c.get('reason','')} {c.get('message','')[:200]}\") for c in json.loads(sys.stdin.read() or '[]')]" 2>/dev/null || true
+    log_info "Diagnostic: install plans:"
+    oc get installplan -n "$NAMESPACE" -o wide 2>/dev/null || true
+    return 1
 }
 
 # Verify operands are healthy

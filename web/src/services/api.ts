@@ -192,6 +192,22 @@ export const api = {
     );
   },
 
+  stopZStreamStage: async (version: string, stageKey: string, subKey = "") => {
+    const res = await fetch(
+      `${BASE}/zstream/runs/${encodeURIComponent(version)}/stages/${stageKey}/stop`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sub_key: subKey, force: false, extra_args: [] }),
+      },
+    );
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new Error(body.detail || `${res.status} ${res.statusText}`);
+    }
+    return res.json();
+  },
+
   searchCvesByJql: async (jql: string) => {
     const res = await fetch(`${BASE}/zstream/cve-search`, {
       method: "POST",

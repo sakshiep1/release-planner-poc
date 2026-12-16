@@ -751,6 +751,22 @@ async def execute_stage(
         version=run.version,
     )
 
+    # A user-requested stop fully resets the stage so it can be re-run from
+    # the start: status, timestamps, exit code, log, and artifacts all cleared.
+    from src.services.script_runner import pop_stop_requested
+
+    if pop_stop_requested(run.version, stage.stage_key, stage.sub_key):
+        stage.exit_code = None
+        stage.log_text = ""
+        stage.artifacts_json = None
+        stage.status = NOT_STARTED
+        stage.started_at = None
+        stage.completed_at = None
+        run.updated_at = _now()
+        await db.commit()
+        await _publish_progress(run, stage)
+        return stage
+
     stage.exit_code = result["exit_code"]
     stage.log_text = result["log"]
     stage.status = COMPLETED if result["exit_code"] == 0 else FAILED

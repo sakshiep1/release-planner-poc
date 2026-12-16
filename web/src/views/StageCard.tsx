@@ -34,7 +34,13 @@ function LogConsole({
     // Re-fetch whenever the stage reaches a new state.
   }, [version, stage.stage_key, stage.sub_key, stage.status]);
 
-  const text = liveLines.length > 0 ? liveLines.join("\n") : stored;
+  // Prefer the live SSE stream only while the stage is running; once it
+  // stops/resets, the stored log (empty after a reset) takes over so the
+  // console actually goes blank.
+  const text =
+    stage.status === "running" && liveLines.length > 0
+      ? liveLines.join("\n")
+      : stored;
 
   return (
     <pre className="mt-2 bg-terminal-bg border border-terminal-border rounded p-3 text-[11px] text-terminal-muted font-mono leading-relaxed max-h-72 overflow-auto whitespace-pre-wrap">
@@ -80,6 +86,19 @@ export default function StageCard({
       onChanged();
     } catch (e: any) {
       setErr(e.message || "Failed to start stage");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const stop = async () => {
+    setBusy(true);
+    setErr(null);
+    try {
+      await api.stopZStreamStage(version, stage.stage_key, stage.sub_key);
+      onChanged();
+    } catch (e: any) {
+      setErr(e.message || "Failed to stop stage");
     } finally {
       setBusy(false);
     }
@@ -152,6 +171,16 @@ export default function StageCard({
                 >
                   {running ? "Running…" : ran ? "Re-run" : "Run"}
                 </button>
+                {running && (
+                  <button
+                    className={btnWarn}
+                    disabled={busy}
+                    onClick={stop}
+                    title="Stop the script (kills the whole process tree) and reset the stage so it can be re-run from the start"
+                  >
+                    Stop
+                  </button>
+                )}
                 {!stage.unlocked && (
                   <button
                     className={btnWarn}

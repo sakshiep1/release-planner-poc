@@ -45,6 +45,7 @@ WORKTREE_DIR=""
 NEW_VERSION=""
 NO_CLEANUP="false"
 BASE_REF="origin/main"
+FROM_VERSION=""
 
 usage() {
     cat <<EOF
@@ -68,6 +69,7 @@ while [[ $# -gt 0 ]]; do
         --release-repo) RELEASE_REPO="$2"; shift 2 ;;
         --worktree-dir) WORKTREE_DIR="$2"; shift 2 ;;
         --new-version) NEW_VERSION="$2"; shift 2 ;;
+        --from-version) FROM_VERSION="$2"; shift 2 ;;   # test only this upgrade path
         --no-cleanup) NO_CLEANUP="true"; shift ;;
         --base-ref) BASE_REF="$2"; shift 2 ;;
         -h|--help) usage ;;
@@ -89,6 +91,7 @@ BUNDLE_DIGEST="${BUNDLE_IMAGE##*@}"
 [[ "$BUNDLE_DIGEST" == sha256:* ]] || { echo "Error: --bundle-image must be digest-pinned (…@sha256:…)"; exit 1; }
 
 PKG_DIR="catalogs/v${OCP_VERSION}/catalog/openshift-cert-manager-operator"
+MAKE_CATALOG_DIR="catalogs/v${OCP_VERSION}/catalog"
 BUNDLE_FILE="bundle-v${NEW_VERSION}.yaml"
 CATALOG_DIR="${WORKTREE_DIR}/${PKG_DIR}"
 
@@ -108,7 +111,70 @@ else
     log "Reusing existing worktree ${WORKTREE_DIR}"
 fi
 
-# --- 2. Render the new bundle + channel entry (only when the digest moved) --
+# --- 2. Patch channel.yaml FIRST (update_catalog.sh never touches it, but
+#     its opm validate runs right after generating the bundle and requires
+#     the new bundle to be referenced by a channel entry — chicken-and-egg,
+#     so the channel entry must exist before the render).
+# channel.yaml is multi-doc: one olm.channel doc per channel (stable-v1,
+# stable-v1.15 …). Append the new version's entry to the doc named --channel,
+# mirroring the repo's z-stream convention: take that channel's current head
+# entry, keep its `replaces`, extend its skipRange upper bound to the new
+# version, and add the head to its skips.
+[[ -f "${CATALOG_DIR}/channel.yaml" ]] || { echo "Error: ${CATALOG_DIR}/channel.yaml not found in the worktree"; exit 1; }
+log "Ensuring channel entry cert-manager-operator.v${NEW_VERSION} in channel '${CHANNEL}'"
+python3 - "$CATALOG_DIR/channel.yaml" "$NEW_VERSION" "$CHANNEL" <<'PYEOF'
+import re, sys, yaml
+
+path, new_version, channel = sys.argv[1], sys.argv[2].lstrip("v"), sys.argv[3]
+new_name = f"cert-manager-operator.v{new_version}"
+
+with open(path) as f:
+    docs = [d for d in yaml.safe_load_all(f) if isinstance(d, dict)]
+
+target = next((d for d in docs if d.get("name") == channel), None)
+if target is None:
+    print(f"ERROR: channel '{channel}' not found in {path}")
+    sys.exit(1)
+
+entries = target.get("entries") or []
+if any(e.get("name") == new_name for e in entries):
+    print(f"[INFO] channel '{channel}' already has {new_name}")
+    sys.exit(0)
+
+head = entries[-1]
+skip_range = str(head.get("skipRange") or "")
+# '>=1.18.1 <1.19.2' -> '>=1.18.1 <1.19.3'
+skip_range = re.sub(r"<\s*[0-9][0-9A-Za-z.\-+]*", f"<{new_version}", skip_range)
+new_entry = {
+    "name": new_name,
+    "replaces": head.get("replaces") or head["name"],
+    "skipRange": skip_range,
+    "skips": sorted({*(head.get("skips") or []), head["name"]}),
+}
+entries.append(new_entry)
+target["entries"] = entries
+
+with open(path, "w") as f:
+    f.write("---\n")
+    yaml.safe_dump_all(docs, f, sort_keys=False, default_flow_style=False, explicit_start=False)
+print(f"[INFO] appended {new_name} to '{channel}' (replaces {new_entry['replaces']}, "
+      f"skipRange {skip_range}, skips {new_entry['skips']})")
+PYEOF
+
+# The target channel's head must now be the new version — the upgrade test
+# takes the head as its target.
+HEAD_NAME=$(python3 -c "
+import yaml
+docs = [d for d in yaml.safe_load_all(open('${CATALOG_DIR}/channel.yaml')) if isinstance(d, dict)]
+print(next(d for d in docs if d.get('name') == '${CHANNEL}')['entries'][-1]['name'])
+")
+if [[ "$HEAD_NAME" != "cert-manager-operator.v${NEW_VERSION}" ]]; then
+    echo "Error: channel '${CHANNEL}' head is ${HEAD_NAME}, expected cert-manager-operator.v${NEW_VERSION}"
+    exit 1
+fi
+log "Channel '${CHANNEL}' head: ${HEAD_NAME}"
+
+# --- 3. Render the new bundle (only when missing or the digest moved) -------
 NEED_RENDER="false"
 if [[ ! -f "${CATALOG_DIR}/${BUNDLE_FILE}" ]]; then
     NEED_RENDER="true"
@@ -118,20 +184,27 @@ fi
 
 if [[ "$NEED_RENDER" == "true" ]]; then
     log "Rendering ${BUNDLE_FILE} into ${PKG_DIR} from ${BUNDLE_IMAGE}"
-    log "make update-catalog extra args: ${UPDATE_CATALOG_EXTRA_ARGS:-<none>}"
+    # update_catalog.sh requires BOTH the replicate and migrate-level args; the
+    # Makefile only defaults one of them (USE_MIGRATE_LEVEL_FLAG has no ?=),
+    # so pass explicit defaults unless the caller mirrors their real
+    # update-catalog PR via UPDATE_CATALOG_EXTRA_ARGS.
+    EXTRA_ARGS=${UPDATE_CATALOG_EXTRA_ARGS:-"REPLICATE_BUNDLE_FILE_IN_CATALOGS=no USE_MIGRATE_LEVEL_FLAG=no"}
+    log "make update-catalog extra args: ${EXTRA_ARGS}"
+    # NOTE: make's CATALOG_DIR excludes the package dir — update_catalog.sh
+    # appends openshift-cert-manager-operator itself.
     # shellcheck disable=SC2086
     make -C "$WORKTREE_DIR" update-catalog \
         OPERATOR_BUNDLE_IMAGE="$BUNDLE_IMAGE" \
-        CATALOG_DIR="$PKG_DIR" \
+        CATALOG_DIR="$MAKE_CATALOG_DIR" \
         BUNDLE_FILE_NAME="$BUNDLE_FILE" \
-        ${UPDATE_CATALOG_EXTRA_ARGS:-}
+        ${EXTRA_ARGS}
 else
     log "${BUNDLE_FILE} already rendered for ${BUNDLE_DIGEST}; skipping update-catalog"
 fi
 
-[[ -f "${CATALOG_DIR}/channel.yaml" ]] || { echo "Error: ${CATALOG_DIR}/channel.yaml missing after render"; exit 1; }
+[[ -f "${CATALOG_DIR}/${BUNDLE_FILE}" ]] || { echo "Error: ${CATALOG_DIR}/${BUNDLE_FILE} missing after render"; exit 1; }
 
-# --- 3. Run the upgrade test against the temp catalog ----------------------
+# --- 4. Run the upgrade test against the temp catalog ----------------------
 log "Running upgrade-path test for OCP ${OCP_VERSION} against ${CATALOG_DIR}"
 args=(
     --ocp-version "$OCP_VERSION"
@@ -140,6 +213,7 @@ args=(
     --kubeconfig "$KUBECONFIG_ARG"
     --catalog-dir "$CATALOG_DIR"
 )
+[[ -n "$FROM_VERSION" ]] && args+=(--from-version "$FROM_VERSION")
 [[ "$NO_CLEANUP" == "true" ]] && args+=(--no-cleanup)
 exec bash "$UPGRADE_SCRIPT" "${args[@]}"
 

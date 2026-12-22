@@ -569,10 +569,11 @@ def build_script_args(
         args += safe("--dry-run", "--skip-tag-check")
 
     elif key == "qe_validation":
-        # cve_compare and verify are read-only (they pull images and read the
-        # staged registry; nothing is pushed), so they run for real even in
-        # safe mode. compare-release-cves.sh and verify-release.sh are both
-        # --state driven.
+        # cve_compare and verify are read-only against the staged registry
+        # (nothing is pushed), so they run for real even in safe mode.
+        # verify-release.sh also renders the per-release qe-catalog worktree
+        # locally (never pushed) that the later upgrade-path runs consume;
+        # compare-release-cves.sh and verify-release.sh are both --state driven.
         if sub == "cve_compare":
             return ["--state", state] + extra
         if sub == "verify":
@@ -651,21 +652,10 @@ def _qe_cluster_args(run: ZStreamRun, sub: str, state: str) -> list[str]:
         if not index_image:
             raise ValueError(f"no staged_index_image for OCP {ocp} in qe.clusters")
         # The temp catalog (bundle + channel entry for the new version) is
-        # rendered by run-qe-upgrade.sh into a per-release worktree from the
-        # staged bundle digest — pre-GA the release repo has no such catalog.
-        bundle_digest = str(qe.get("bundle_digest") or "").strip()
-        if not bundle_digest:
-            raise ValueError("no qe.bundle_digest in release-state.yaml")
-        if not bundle_digest.startswith("sha256:"):
-            bundle_digest = f"sha256:{bundle_digest}"
-        release_repo = repo_dirs.get("cert-manager-operator-release")
-        if not release_repo:
-            raise ValueError(
-                "config.json zstream.repo_dirs.cert-manager-operator-release "
-                "is not set — needed to render the temp catalog"
-            )
-        cc = data.get("cve_compare") if isinstance(data.get("cve_compare"), dict) else {}
-        stage_reg = str(cc.get("stage_registry") or "").strip() or "registry.stage.redhat.io"
+        # rendered by the Verify sub-step (verify-release.sh →
+        # render-qe-catalog.sh) into a per-release worktree from the staged
+        # bundle digest — pre-GA the release repo has no such catalog, and
+        # the upgrade run only consumes it.
         release_id = str(data.get("release") or f"cm-{run.version.lstrip('v')}").strip()
         from src.services.script_runner import automation_root
 
@@ -675,9 +665,6 @@ def _qe_cluster_args(run: ZStreamRun, sub: str, state: str) -> list[str]:
             "--channel", channel,
             "--staged-index-image", index_image,
             "--kubeconfig", kubeconfig,
-            "--bundle-image",
-            f"{stage_reg}/cert-manager/cert-manager-operator-bundle@{bundle_digest}",
-            "--release-repo", release_repo,
             "--worktree-dir", str(worktree_dir),
             "--new-version", run.version.lstrip("v"),
             "--no-cleanup",
@@ -758,7 +745,8 @@ async def execute_stage(
     if pop_stop_requested(run.version, stage.stage_key, stage.sub_key):
         stage.exit_code = None
         stage.log_text = ""
-        stage.artifacts_json = None
+        # artifacts_json is NOT NULL — reset to an empty JSON object, never None
+        stage.artifacts_json = "{}"
         stage.status = NOT_STARTED
         stage.started_at = None
         stage.completed_at = None

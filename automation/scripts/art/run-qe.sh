@@ -3,9 +3,11 @@
 # run-qe.sh — QE for one ART staged release.
 #
 # Reads a filled release-state.yaml and runs:
-#   1. verify-staged-release.sh once (staged bundle digest + target CVEs)
+#   1. verify-release.sh once — renders the temp qe-catalog worktree from the
+#      staged bundle digest, then runs verify-staged-release.sh against it
 #   2. compare-release-cves.sh — prod vs staged per component (fixed CVEs only)
-#   3. test-upgrade-paths.sh on every cluster (in parallel)
+#   3. run-qe-upgrade.sh (test-upgrade-paths.sh) on every cluster, against the
+#      same qe-catalog worktree (in parallel)
 #   4. make test-e2e on clusters that passed upgrade (in parallel)
 #
 # Stops before step 3 if verify fails. CVE compare failure is recorded but
@@ -243,32 +245,30 @@ if [[ ${#missing[@]} -gt 0 ]]; then
 fi
 
 verify_cmd=(
-    "${ART_DIR}/verify-staged-release.sh"
-    --version "$VERSION"
-    --catalogs "$CATALOGS"
-    --bundle-digest "$BUNDLE_DIGEST"
-    --report-file "${REPORT_DIR}/verify-report.md"
+    "${ART_DIR}/verify-release.sh"
+    --state "$STATE"
+    --release-repo "$RELEASE_REPO"
 )
-if [[ -n "$TARGET_CVES" ]]; then
-    verify_cmd+=(--target-cves "$TARGET_CVES")
-fi
+
+WORKTREE_DIR="${REPORT_DIR}/qe-catalog"
 
 if [[ "$DRY_RUN" == "true" ]]; then
-    echo "Dry run order: verify → compare-release-cves → upgrade (parallel) → e2e (parallel)"
-    printf '  RELEASE_REPO=%q ' "$RELEASE_REPO"
-    printf '%q ' "${verify_cmd[@]}"
+    echo "Dry run order: verify (renders qe-catalog) → compare-release-cves → upgrade (parallel) → e2e (parallel)"
+    printf '  %q' "${verify_cmd[@]}"
     echo
     echo "  ${ART_DIR}/compare-release-cves.sh --state $(printf '%q' "$STATE")"
-    echo "  # upgrade phase (all clusters together)"
+    echo "  # upgrade phase (all clusters together, against the rendered qe-catalog)"
     for ((i = 0; i < CLUSTER_COUNT; i++)); do
         ocp_var="STATE_CLUSTER_${i}_OCP"
         index_var="STATE_CLUSTER_${i}_INDEX"
         kc_var="STATE_CLUSTER_${i}_KUBECONFIG"
-        cat_dir="$(catalog_dir_for_ocp "${!ocp_var}")"
-        printf '  KUBECONFIG=%q RELEASE_REPO=%q %q \\\n' "${!kc_var}" "$RELEASE_REPO" "${ART_DIR}/test-upgrade-paths.sh"
+        printf '  %q \\\n' "${ART_DIR}/run-qe-upgrade.sh"
+        printf '    --ocp-version %q \\\n' "${!ocp_var}"
         printf '    --staged-index-image %q \\\n' "${!index_var}"
         printf '    --channel %q \\\n' "$CHANNEL"
-        printf '    --catalog-dir %q\n' "$cat_dir"
+        printf '    --kubeconfig %q \\\n' "${!kc_var}"
+        printf '    --worktree-dir %q \\\n' "$WORKTREE_DIR"
+        printf '    --new-version %q --no-cleanup\n' "$VERSION"
     done
     echo "  # e2e phase (after upgrades, all clusters that passed)"
     for ((i = 0; i < CLUSTER_COUNT; i++)); do
@@ -312,7 +312,7 @@ write_report() {
         echo
         echo "| Step | Result |"
         echo "|------|--------|"
-        echo "| verify-staged-release | ${STEP_VERIFY} |"
+        echo "| verify-release | ${STEP_VERIFY} |"
         echo "| compare-release-cves | ${STEP_CVE_COMPARE} |"
         echo
         echo "| Cluster | Upgrade | e2e |"
@@ -342,15 +342,16 @@ cluster_upgrade() {
     local index="$3"
     local kc="$4"
     local dir="${LOG_DIR}/${id}"
-    local cat_dir
-    cat_dir="$(catalog_dir_for_ocp "$ocp")"
     mkdir -p "$dir"
-    RELEASE_REPO="$RELEASE_REPO" KUBECONFIG="$kc" \
-        run_step "${dir}/upgrade.log" \
-        "${ART_DIR}/test-upgrade-paths.sh" \
+    KUBECONFIG="$kc" run_step "${dir}/upgrade.log" \
+        "${ART_DIR}/run-qe-upgrade.sh" \
+        --ocp-version "$ocp" \
         --staged-index-image "$index" \
         --channel "$CHANNEL" \
-        --catalog-dir "$cat_dir"
+        --kubeconfig "$kc" \
+        --worktree-dir "$WORKTREE_DIR" \
+        --new-version "$VERSION" \
+        --no-cleanup
     local rc=$?
     if [[ $rc -ne 0 ]]; then
         echo "FAIL (exit ${rc})" > "${dir}/upgrade.rc"
@@ -376,8 +377,8 @@ cluster_e2e() {
 }
 
 echo
-echo "=== verify-staged-release ==="
-RELEASE_REPO="$RELEASE_REPO" run_step "${LOG_DIR}/verify.log" "${verify_cmd[@]}"
+echo "=== verify-release (renders qe-catalog + verify) ==="
+run_step "${LOG_DIR}/verify.log" "${verify_cmd[@]}"
 verify_rc=$?
 if [[ $verify_rc -ne 0 ]]; then
     STEP_VERIFY="FAIL (exit ${verify_rc})"

@@ -474,10 +474,15 @@ EOF
     log_info "Waiting for InstallPlan..."
     local deadline=$((SECONDS + TIMEOUT))
     local ip_name=""
+    local last_beat=$SECONDS
     while [[ $SECONDS -lt $deadline ]]; do
         ip_name=$(oc get installplan -n "$NAMESPACE" -o jsonpath='{.items[?(@.spec.approved==false)].metadata.name}' 2>/dev/null | awk '{print $1}')
         if [[ -n "$ip_name" ]]; then
             break
+        fi
+        if [[ $((SECONDS - last_beat)) -ge 30 ]]; then
+            log_info "  still waiting for InstallPlan (${SECONDS}s elapsed, $((deadline - SECONDS))s left)"
+            last_beat=$SECONDS
         fi
         sleep 5
     done
@@ -509,6 +514,8 @@ EOF
 wait_for_csv() {
     local csv_name="$1"
     local deadline=$((SECONDS + TIMEOUT))
+    local started_at=$SECONDS
+    local last_beat=$SECONDS
     log_info "Waiting for CSV ${csv_name} to succeed..."
 
     while [[ $SECONDS -lt $deadline ]]; do
@@ -520,6 +527,10 @@ wait_for_csv() {
             log_info "CSV ${csv_name} phase: Failed"
             oc get csv "$csv_name" -n "$NAMESPACE" -o jsonpath='{.status.message}' 2>/dev/null || true
             return 1
+        fi
+        if [[ $((SECONDS - last_beat)) -ge 30 ]]; then
+            log_info "  still waiting for ${csv_name} (phase: ${phase:-unknown}, $((SECONDS - started_at))s elapsed, $((deadline - SECONDS))s left)"
+            last_beat=$SECONDS
         fi
         sleep 10
     done
@@ -628,6 +639,8 @@ approve_upgrade() {
 
     # Multi-hop chains need several sequential installs; give them 2x TIMEOUT.
     local deadline=$((SECONDS + TIMEOUT * 2))
+    local started_at=$SECONDS
+    local last_beat=$SECONDS
     while [[ $SECONDS -lt $deadline ]]; do
         local pending=""
         pending=$(oc get installplan -n "$NAMESPACE" -o json 2>/dev/null | python3 -c "
@@ -649,6 +662,10 @@ for item in data.get('items', []):
             log_pass "Upgraded to ${target_csv}"
             return 0
         fi
+        if [[ $((SECONDS - last_beat)) -ge 30 ]]; then
+            log_info "  still waiting for ${target_csv} ($((SECONDS - started_at))s elapsed, $((deadline - SECONDS))s left, pending plans: ${pending:-none})"
+            last_beat=$SECONDS
+        fi
         sleep 10
     done
 
@@ -669,6 +686,7 @@ verify_operands() {
     local cert_manager_ns="cert-manager"
 
     local deadline=$((SECONDS + 120))
+    local last_beat=$SECONDS
     for dep in "${deployments[@]}"; do
         while [[ $SECONDS -lt $deadline ]]; do
             local ready
@@ -676,6 +694,10 @@ verify_operands() {
             if [[ "${ready:-0}" -ge 1 ]]; then
                 log_pass "Operand ${dep}: ready (${ready} replicas)"
                 break
+            fi
+            if [[ $((SECONDS - last_beat)) -ge 30 ]]; then
+                log_info "  still waiting for operand ${dep} (readyReplicas: ${ready:-0})"
+                last_beat=$SECONDS
             fi
             sleep 5
         done

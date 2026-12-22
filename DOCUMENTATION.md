@@ -750,6 +750,11 @@ export JIRA_EMAIL="you@redhat.com"
 # Edit config.json to set cursor_api_key if using analyze-cve
 
 # 4. Start backend
+# NOTE: --reload restarts the worker whenever watched files change. That kills
+# any running QE stage (in-memory process registry and the background task are
+# lost; stage rows orphan until the startup sweep resets them). Use --reload
+# only while developing dashboard code; for real QE runs use:
+#   make backend-prod   (uvicorn without --reload)
 uvicorn src.main:app --reload --host 0.0.0.0 --port 8000
 
 # 5. Start frontend (separate terminal)

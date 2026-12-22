@@ -62,7 +62,7 @@ def state_file(tmp_path, monkeypatch):
     return tmp_path
 
 
-def test_upgrade_args_render_temp_catalog(state_file):
+def test_upgrade_args_use_rendered_worktree(state_file):
     args_first = pipeline._qe_cluster_args(_run(), "upgrade_first", "state")
     assert args_first[args_first.index("--ocp-version") + 1] == "4.18"
     assert args_first[args_first.index("--staged-index-image") + 1] == (
@@ -71,22 +71,22 @@ def test_upgrade_args_render_temp_catalog(state_file):
     assert args_first[args_first.index("--kubeconfig") + 1] == "/tmp/kc-418"
     assert args_first[args_first.index("--channel") + 1] == "stable-v1.19"
     assert "--no-cleanup" in args_first
-    # bundle image built from the state's staged bundle digest
-    assert args_first[args_first.index("--bundle-image") + 1] == (
-        "registry.stage.redhat.io/cert-manager/cert-manager-operator-bundle"
-        "@sha256:8fa2ad6d300259535313baf9c153a4ced2d0461e200fad84ea5227524f99636f"
-    )
-    # temp catalog worktree under the per-release folder
+    # temp catalog worktree under the per-release folder — rendered by the
+    # Verify step, the upgrade run only consumes it
     wt = args_first[args_first.index("--worktree-dir") + 1]
     assert wt.endswith("releases/cm-1.19.3/qe-catalog")
     assert args_first[args_first.index("--new-version") + 1] == "1.19.3"
-    assert args_first[args_first.index("--release-repo") + 1].endswith("fake-release-repo")
+    # the render moved to verify-release.sh, so no bundle-image/release-repo here
+    assert "--bundle-image" not in args_first
+    assert "--release-repo" not in args_first
 
     args_last = pipeline._qe_cluster_args(_run(), "upgrade_last", "state")
     assert args_last[args_last.index("--ocp-version") + 1] == "4.22"
 
 
-def test_upgrade_args_require_bundle_digest(state_file, monkeypatch):
+def test_upgrade_args_do_not_need_bundle_digest(state_file):
+    """The bundle digest is consumed by the Verify step (which renders the
+    qe-catalog worktree); the upgrade run works without it in the state."""
     import yaml
 
     from src.services import release_state
@@ -95,8 +95,8 @@ def test_upgrade_args_require_bundle_digest(state_file, monkeypatch):
     del data["qe"]["bundle_digest"]
     release_state.write_state("1.19.3", yaml.safe_dump(data))
 
-    with pytest.raises(ValueError, match="bundle_digest"):
-        pipeline._qe_cluster_args(_run(), "upgrade_first", "state")
+    args_first = pipeline._qe_cluster_args(_run(), "upgrade_first", "state")
+    assert args_first[args_first.index("--ocp-version") + 1] == "4.18"
 
 
 def test_upgrade_args_rejects_missing_kubeconfig(state_file):

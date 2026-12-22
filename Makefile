@@ -11,8 +11,11 @@ install-frontend: ## Install frontend npm dependencies
 
 install: install-backend install-frontend ## Install all dependencies
 
-backend: ## Start FastAPI backend with hot reload
+backend: ## Start FastAPI backend with hot reload (dev only — reload kills running QE stages)
 	uvicorn src.main:app --reload --host 0.0.0.0 --port 8000
+
+backend-prod: ## Start FastAPI backend without reload (use during real QE runs)
+	uvicorn src.main:app --host 0.0.0.0 --port 8000
 
 frontend: ## Start Vite dev server
 	cd web && npm run dev

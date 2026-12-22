@@ -458,7 +458,8 @@ async def stop_stage(
     stage.completed_at = None
     stage.exit_code = None
     stage.log_text = ""
-    stage.artifacts_json = None
+    # artifacts_json is NOT NULL — reset to an empty JSON object, never None
+    stage.artifacts_json = "{}"
     run.updated_at = pipeline._now()
     await db.commit()
     await pipeline._publish_progress(run, stage)

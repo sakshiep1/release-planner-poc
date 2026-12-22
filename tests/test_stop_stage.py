@@ -70,3 +70,85 @@ def test_stop_requested_prevents_timeout_kill(monkeypatch):
     script_runner._STOP_REQUESTED.add(key)
     assert key in script_runner._STOP_REQUESTED
     script_runner._STOP_REQUESTED.discard(key)  # cleanup for other tests
+
+
+def test_stop_reset_never_nulls_artifacts_json():
+    """Regression: both stop-reset paths used `artifacts_json = None`, which
+    crashed on commit (the column is NOT NULL) and surfaced as a Stop-button
+    500 plus a stuck stage row. They must reset to an empty JSON object."""
+    import inspect
+
+    from src.api.v1 import zstream as zstream_api
+    from src.services import zstream_pipeline
+
+    for src in (
+        inspect.getsource(zstream_pipeline.execute_stage),
+        inspect.getsource(zstream_api.stop_stage),
+    ):
+        assert "artifacts_json = None" not in src
+        assert 'artifacts_json = "{}"' in src
+
+
+def test_stage_reset_commits_with_empty_artifacts(tmp_path, monkeypatch):
+    """The real schema accepts artifacts_json='{}' on UPDATE (the None form
+    raised sqlite3.IntegrityError: NOT NULL constraint failed)."""
+    import src.core.config as cfg_mod
+    import src.db.engine as engine_mod
+    from src.core.config import AppConfig, DatabaseConfig
+
+    cfg_mod._settings = AppConfig(
+        database=DatabaseConfig(url=f"sqlite+aiosqlite:///{tmp_path / 'test.db'}")
+    )
+    monkeypatch.setattr(engine_mod, "_engine", None)
+    monkeypatch.setattr(engine_mod, "_session_factory", None)
+
+    async def _do():
+        from sqlalchemy import select
+
+        from src.db.engine import get_session_factory, init_db
+        from src.models.zstream import ZStreamRun, ZStreamStage
+
+        await init_db()
+        factory = get_session_factory()
+        async with factory() as session:
+            run = ZStreamRun(version="1.19.3")
+            session.add(run)
+            await session.flush()
+            stage = ZStreamStage(
+                run_id=run.id,
+                stage_key="qe_validation",
+                sub_key="e2e_first",
+                order=84,
+                status="running",
+                artifacts_json='{"pr_url": "https://example.com"}',
+            )
+            session.add(stage)
+            await session.commit()
+            stage_id = stage.id
+
+        # Simulate the stop reset: empty JSON object, not None.
+        async with factory() as session:
+            stage = (
+                await session.execute(
+                    select(ZStreamStage).where(ZStreamStage.id == stage_id)
+                )
+            ).scalar_one()
+            stage.status = "not_started"
+            stage.started_at = None
+            stage.completed_at = None
+            stage.exit_code = None
+            stage.log_text = ""
+            stage.artifacts_json = "{}"
+            await session.commit()  # must not raise IntegrityError
+
+        async with factory() as session:
+            stage = (
+                await session.execute(
+                    select(ZStreamStage).where(ZStreamStage.id == stage_id)
+                )
+            ).scalar_one()
+            assert stage.status == "not_started"
+            assert stage.artifacts_json == "{}"
+
+    asyncio.run(_do())
+

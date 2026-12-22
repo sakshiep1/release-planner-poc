@@ -96,6 +96,10 @@ def main():
             "staged_index_image": index,
             "kubeconfig": qe.get("kubeconfig") or "",
         }]
+    # FBC anchor for the Verify step: explicit qe.staged_index_image wins,
+    # else the first cluster's staged index (the ART FBC from the shipment MR).
+    if not index:
+        index = clusters[0].get("staged_index_image") or ""
 
     cve_ids = []
     for entry in data.get("cves_to_fix") or []:
@@ -116,10 +120,13 @@ def main():
     emit("STATE_OCP_VERSION", ocp)
     emit("STATE_BUNDLE_DIGEST", digest)
     emit("STATE_STAGED_INDEX", index)
+    emit("STATE_FBC_INDEX", index)
     emit("STATE_TARGET_CVES", ",".join(cve_ids))
     emit("STATE_RELEASE_REPO", qe.get("release_repo") or "")
     emit("STATE_OPERATOR_REPO", qe.get("operator_repo") or "")
     emit("STATE_KUBECONFIG", qe.get("kubeconfig") or "")
+    cve_compare = data.get("cve_compare") if isinstance(data.get("cve_compare"), dict) else {}
+    emit("STATE_STAGE_REGISTRY", str(cve_compare.get("stage_registry") or "").strip() or "registry.stage.redhat.io")
     emit("STATE_CLUSTER_COUNT", len(clusters))
     for i, item in enumerate(clusters):
         ocp_ver = str(item.get("ocp_version") or "").lstrip("v")

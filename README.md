@@ -140,7 +140,7 @@ Click **Start automation**, enter the operator version (`1.20.2`) and release br
 | 4 · Version Bump | *(optional)* **Sync deps** if step 0 rebased an operand, then **Open version PR** | `sync-operand-deps.sh` (new branch, `go get`/`mod tidy`/`mod vendor`, build check, PR) *(optional)*; `bump-operator-version.sh` (new branch, Makefile/CSV/package bump, tag check, PR) |
 | 5 · ART Prep | run both checks | `check-art-files.sh`, `check-ocp-build-data.sh` |
 | 6–7 · ART handoff / Build & Stage | ask ART to build; mark done | manual |
-| 8 · QE Validation | fill the QE form (imported from release-state.yaml + the per-OCP FBC index images from the shipment MR), click **Get stage images** to autofill the compare pairs from the FBC, then run each sub-step | `compare-release-cves.sh` → `verify-release.sh` → `test-upgrade-paths.sh` (first OCP/AWS + last OCP/GCP, `--no-cleanup`) → `run-e2e.sh` (per cluster, after its own upgrade) |
+| 8 · QE Validation | fill the QE form (imported from release-state.yaml + the per-OCP FBC index images from the shipment MR), click **Get stage images** to autofill the compare pairs from the FBC, then run each sub-step | `compare-release-cves.sh` → `verify-release.sh` (renders the per-release `qe-catalog` temp catalog from `qe.bundle_digest`, then verifies it offline — bundle digest + channel head cross-checked against the ART FBC index from the shipment MR) → `run-qe-upgrade.sh` (first OCP/AWS + last OCP/GCP, `--no-cleanup`, reusing the same `qe-catalog` worktree) → `run-e2e.sh` (per cluster, after its own upgrade) |
 | 9 · Shipment MR | run | `check-shipment-mr.sh` |
 | 10 · Production | mark done when ART ships | manual |
 

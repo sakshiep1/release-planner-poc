@@ -76,6 +76,13 @@ class ZStreamConfig(BaseModel):
     scripts_repo_path: str = "automation"
     python_bin: str = "python3"
     timeout_s: int = 3600
+    # Per-script timeout overrides (seconds), keyed by script registry key.
+    # Cluster stages (upgrade paths, e2e) legitimately run 30-60+ min with
+    # quiet stretches, so they get more than the global timeout_s — a kill at
+    # 3600s would look like a hang in the UI.
+    script_timeouts: dict[str, int] = Field(
+        default_factory=lambda: {"upgrade_path": 7200, "e2e": 7200}
+    )
     # Safe mode appends each script's dry-run/no-push flag so nothing is
     # pushed, no PR is opened, and no MR is touched. Turn off for a real run.
     safe_mode: bool = True

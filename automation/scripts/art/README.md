@@ -6,10 +6,13 @@ The dashboard QE panel drives the same steps as sub-stages: Compare CVEs → Ver
 
 | Script | Role |
 |--------|------|
-| `verify-staged-release.sh` | Offline bundle, channel, and digest checks (`RELEASE_REPO`). |
+| `verify-staged-release.sh` | Offline bundle, FBC index, channel, and image checks (`RELEASE_REPO`). Cross-checks the staged bundle digest against the ART FBC index; repo-side checks (channel entry, `images_digest.conf`) are WARN-only pre-GA. |
+| `verify-release.sh` | State-driven wrapper: renders the temp `qe-catalog` worktree (`render-qe-catalog.sh`), then runs `verify-staged-release.sh` against it with the FBC index from the state. Run this **before** the upgrade tests. |
+| `render-qe-catalog.sh` | Renders the pre-GA temp catalog (channel.yaml entry + `bundle-v<VERSION>.yaml` per OCP version) into `releases/<release>/qe-catalog`. |
 | `compare-cves.sh` | Trivy prod vs staged image compare (upstream copy in this folder). |
 | `compare-release-cves.sh` | Runs `compare-cves.sh` for each component; keeps **fixed CVE IDs only**. |
 | `test-upgrade-paths.sh` | Cluster upgrade paths from prod catalog to staged index. |
+| `run-qe-upgrade.sh` | Upgrade-path wrapper; consumes the `qe-catalog` worktree rendered by the Verify step. |
 | `run-qe.sh` | verify → CVE compare → upgrade → e2e. |
 
 ### CVE compare inputs

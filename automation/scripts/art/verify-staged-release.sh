@@ -2,8 +2,20 @@
 #
 # verify-staged-release.sh - Offline validation of a staged cert-manager operator release.
 #
-# Validates bundle metadata, channel consistency, image integrity, and CVE resolution
-# without requiring a running cluster. Designed to run locally or in CI.
+# Validates bundle metadata, FBC index agreement, image integrity, and CVE
+# resolution without requiring a running cluster. Designed to run locally or
+# in CI.
+#
+# Pre-GA on the ART path the release repo has no catalog for the new version,
+# so this runs against the rendered qe-catalog worktree (verify-release.sh
+# sets that up). To stay non-circular, every check that CAN compare against
+# an independent artifact does:
+#   - the bundle digest is cross-checked against the ART FBC index image
+#     (the exact index ART will ship, from the shipment MR)
+#   - image existence/CVE checks run against the bundle's own relatedImages
+# Repo-side checks we synthesize ourselves (channel entry, replaces/skips,
+# images_digest.conf) are WARN-only — the upgrade test on a real cluster is
+# the real proof of the channel graph.
 #
 # Usage:
 # Copied into release-planner-poc/automation. Catalogs live in cert-manager-operator-release.
@@ -15,6 +27,9 @@
 #
 # Optional flags:
 #   --bundle-digest <sha256:...>  Expected bundle image digest (auto-derived from catalog if omitted)
+#   --channel <name>              OLM channel to validate (default: stable-v1.<major.minor> from --version)
+#   --fbc-index-image <IMG>       ART FBC index image to cross-check the bundle digest and channel head against
+#   --stage-registry <host>       Stage registry for image fallback checks (default: registry.stage.redhat.io)
 #   --release-branch <branch>     Release branch for images_digest.conf (default: derived from --version)
 #   --images-digest-conf <path>   Path to images_digest.conf (default: auto-fetch from release branch)
 #   --skip-image-checks           Skip registry-dependent checks (skopeo, trivy, go version)
@@ -25,6 +40,8 @@ set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # RELEASE_REPO is the cert-manager-operator-release checkout (catalogs/, images_digest.conf).
+# For a pre-GA ART release this is typically the rendered qe-catalog worktree
+# (releases/<release>/qe-catalog) — verify-release.sh sets this up.
 if [[ -n "${RELEASE_REPO:-}" ]]; then
     REPO_ROOT="$(cd "${RELEASE_REPO}" && pwd)"
 else
@@ -38,6 +55,9 @@ NC='\033[0m'
 
 VERSION=""
 BUNDLE_DIGEST=""
+CHANNEL=""
+FBC_INDEX=""
+STAGE_REGISTRY="registry.stage.redhat.io"
 CATALOGS=""
 RELEASE_BRANCH=""
 IMAGES_DIGEST_CONF=""
@@ -59,6 +79,9 @@ usage() {
     echo ""
     echo "Optional:"
     echo "  --bundle-digest      Expected bundle image digest (sha256:...; auto-derived if omitted)"
+    echo "  --channel            OLM channel to validate (default: stable-v1.<major.minor>)"
+    echo "  --fbc-index-image    ART FBC index image to cross-check bundle digest + channel head"
+    echo "  --stage-registry     Stage registry for image fallback checks (default: registry.stage.redhat.io)"
     echo "  --release-branch     Release branch name (default: release-X.Y derived from --version)"
     echo "  --images-digest-conf Path to images_digest.conf file (default: auto-fetch from release branch)"
     echo "  --skip-image-checks  Skip registry-dependent checks"
@@ -94,6 +117,9 @@ parse_args() {
         case $1 in
             --version) VERSION="$2"; shift 2 ;;
             --bundle-digest) BUNDLE_DIGEST="$2"; shift 2 ;;
+            --channel) CHANNEL="$2"; shift 2 ;;
+            --fbc-index-image) FBC_INDEX="$2"; shift 2 ;;
+            --stage-registry) STAGE_REGISTRY="$2"; shift 2 ;;
             --catalogs) CATALOGS="$2"; shift 2 ;;
             --release-branch) RELEASE_BRANCH="$2"; shift 2 ;;
             --images-digest-conf) IMAGES_DIGEST_CONF="$2"; shift 2 ;;
@@ -107,6 +133,12 @@ parse_args() {
 
     [[ -z "$VERSION" ]] && { echo "Error: --version is required"; usage; }
     [[ -z "$CATALOGS" ]] && { echo "Error: --catalogs is required"; usage; }
+
+    # Default channel: stable-v1.<major.minor> of the version being verified.
+    if [[ -z "$CHANNEL" ]]; then
+        CHANNEL="stable-v1.$(echo "$VERSION" | cut -d. -f1-2)"
+        log_info "No --channel given; defaulting to ${CHANNEL}"
+    fi
 }
 
 check_dependencies() {
@@ -246,13 +278,15 @@ print(len(images))
                 log_fail "${catalog_ver}: relatedImages is empty"
             fi
 
-            # Cross-check digests
+            # Cross-check digests — WARN only: pre-GA the branch conf is a
+            # manually-maintained file that can be ahead of (or behind) the
+            # staged bundle; the authoritative cross-check is the FBC index.
             local mismatch_found="false"
             while IFS='=' read -r key value; do
                 [[ -z "$key" ]] && continue
                 local digest="${value##*@}"
                 if ! grep -q "$digest" "$bundle_file" 2>/dev/null; then
-                    log_fail "${catalog_ver}: digest from ${key} not found in relatedImages"
+                    log_warn "${catalog_ver}: digest from ${key} (branch images_digest.conf) not in relatedImages — possible drift between the release branch and the staged bundle"
                     mismatch_found="true"
                 fi
             done < <(grep -v "^#" "$IMAGES_DIGEST_CONF" | grep -v "^$")
@@ -293,28 +327,33 @@ verify_channels() {
             continue
         fi
 
-        # Check if target version exists in stable-v1.18 channel
-        log_info "  Verifying ${target_entry} exists in channel 'stable-v1.18'"
-        local in_v119
-        in_v119=$(python3 -c "
+        # Check if target version exists in the target channel
+        log_info "  Verifying ${target_entry} exists in channel '${CHANNEL}'"
+        local in_channel
+        in_channel=$(python3 -c "
 import yaml
 with open('$channel_file') as f:
     docs = list(yaml.safe_load_all(f))
 for doc in docs:
-    if doc and doc.get('name') == 'stable-v1.18':
+    if doc and doc.get('name') == '${CHANNEL}':
         for entry in doc.get('entries', []):
             if entry.get('name') == '${target_entry}':
                 print('yes')
                 break
 " 2>/dev/null || echo "")
 
-        if [[ "$in_v119" == "yes" ]]; then
-            log_pass "${catalog_ver}: ${target_entry} found in stable-v1.18"
+        if [[ "$in_channel" == "yes" ]]; then
+            log_pass "${catalog_ver}: ${target_entry} found in ${CHANNEL}"
         else
-            log_fail "${catalog_ver}: ${target_entry} NOT found in stable-v1.18"
+            # WARN, not FAIL: pre-GA this channel entry was synthesized by our
+            # own render (render-qe-catalog.sh) — checking our own file is
+            # circular. The upgrade test on a real cluster is the real proof.
+            log_warn "${catalog_ver}: ${target_entry} NOT found in ${CHANNEL} (rendered channel may be stale)"
         fi
 
-        # Check stable-v1 channel (only for v4.18 where v1.19.x is the head)
+        # Check the stable-v1 channel (which contains all versions).
+        # Informational only: not every OCP catalog's stable-v1 head is the
+        # new version, so a miss is a warning, not a failure.
         local in_v1
         in_v1=$(python3 -c "
 import yaml
@@ -328,24 +367,22 @@ for doc in docs:
                 break
 " 2>/dev/null || echo "")
 
-        if [[ "$catalog_ver" == "v4.18" ]]; then
-            log_info "  Verifying ${target_entry} exists in channel 'stable-v1' (v4.18 head)"
-            if [[ "$in_v1" == "yes" ]]; then
-                log_pass "${catalog_ver}: ${target_entry} found in stable-v1 (expected for v4.18)"
-            else
-                log_fail "${catalog_ver}: ${target_entry} NOT in stable-v1 (expected for v4.18)"
-            fi
+        log_info "  Verifying ${target_entry} exists in channel 'stable-v1'"
+        if [[ "$in_v1" == "yes" ]]; then
+            log_pass "${catalog_ver}: ${target_entry} found in stable-v1"
+        else
+            log_warn "${catalog_ver}: ${target_entry} NOT found in stable-v1 (may not be that catalog's head)"
         fi
 
         # Verify replaces and skips
-        log_info "  Verifying 'replaces' and 'skips' fields for ${target_entry} in stable-v1.18"
+        log_info "  Verifying 'replaces' and 'skips' fields for ${target_entry} in ${CHANNEL}"
         local replaces skips
         replaces=$(python3 -c "
 import yaml
 with open('$channel_file') as f:
     docs = list(yaml.safe_load_all(f))
 for doc in docs:
-    if doc and doc.get('name') == 'stable-v1.18':
+    if doc and doc.get('name') == '${CHANNEL}':
         for entry in doc.get('entries', []):
             if entry.get('name') == '${target_entry}':
                 print(entry.get('replaces', ''))
@@ -357,7 +394,7 @@ import yaml
 with open('$channel_file') as f:
     docs = list(yaml.safe_load_all(f))
 for doc in docs:
-    if doc and doc.get('name') == 'stable-v1.18':
+    if doc and doc.get('name') == '${CHANNEL}':
         for entry in doc.get('entries', []):
             if entry.get('name') == '${target_entry}':
                 s = entry.get('skips', [])
@@ -379,34 +416,127 @@ for doc in docs:
     done
 }
 
-# Stage 3: Image Integrity Checks
+# Stage 3: FBC Index Cross-Check — the non-circular digest check.
+# Compares the staged bundle against the ART FBC index image (the exact index
+# ART will ship, taken from the shipment MR): the index must reference our
+# bundle digest and have our version as the channel head. If the state's
+# qe.bundle_digest is stale (ART restaged), this is the check that catches it.
+verify_fbc() {
+    log_info "=== Stage 3: FBC Index Cross-Check ==="
+
+    if [[ -z "$FBC_INDEX" ]]; then
+        log_warn "no FBC index image (--fbc-index-image); skipping FBC cross-check"
+        return
+    fi
+    if [[ -z "$BUNDLE_DIGEST" ]]; then
+        log_warn "no bundle digest to compare against; skipping FBC cross-check"
+        return
+    fi
+    if [[ "$SKIP_IMAGE_CHECKS" == "true" ]]; then
+        log_info "FBC cross-check (SKIPPED via --skip-image-checks)"
+        return
+    fi
+    if ! command -v opm >/dev/null 2>&1; then
+        log_warn "opm not found; skipping FBC cross-check"
+        return
+    fi
+
+    local fbc_file="/tmp/fbc_${VERSION}.yaml"
+    log_info "Rendering FBC from ${FBC_INDEX} (opm render, 300s timeout)"
+    if ! timeout 300 opm render "$FBC_INDEX" > "$fbc_file" 2>/dev/null; then
+        # Registry auth or connectivity — degrade to a warning, never abort.
+        log_warn "could not render FBC index ${FBC_INDEX} (registry auth/connectivity? try 'podman login quay.io'); skipping FBC cross-check"
+        return
+    fi
+
+    # 1. The FBC must reference exactly the staged bundle digest.
+    if grep -q "$BUNDLE_DIGEST" "$fbc_file"; then
+        log_pass "FBC references the staged bundle digest (${BUNDLE_DIGEST:0:30}...)"
+    else
+        log_fail "FBC does NOT reference the staged bundle digest ${BUNDLE_DIGEST:0:30}... — qe.bundle_digest is likely stale; update it from the shipment MR / ART dashboard"
+    fi
+
+    # 2. Our version must be the head of the target channel in the FBC.
+    local head
+    head=$(python3 -c "
+import yaml
+docs = [d for d in yaml.safe_load_all(open('${fbc_file}')) if isinstance(d, dict)]
+for d in docs:
+    if d.get('schema') == 'olm.channel' and d.get('name') == '${CHANNEL}':
+        entries = d.get('entries') or []
+        print(entries[-1]['name'] if entries else '')
+        break
+" 2>/dev/null || echo "")
+    if [[ -z "$head" ]]; then
+        log_warn "channel '${CHANNEL}' not found in the FBC; skipping channel-head check"
+    elif [[ "$head" == "cert-manager-operator.v${VERSION}" ]]; then
+        log_pass "FBC channel '${CHANNEL}' head is cert-manager-operator.v${VERSION}"
+    else
+        log_fail "FBC channel '${CHANNEL}' head is ${head}, expected cert-manager-operator.v${VERSION}"
+    fi
+}
+
+# Stage 4: Image Integrity Checks — against the bundle's own relatedImages
+# (extracted from the staged bundle image), not the branch conf file.
 verify_images() {
     if [[ "$SKIP_IMAGE_CHECKS" == "true" ]]; then
-        log_info "=== Stage 3: Image Integrity Checks (SKIPPED) ==="
+        log_info "=== Stage 4: Image Integrity Checks (SKIPPED) ==="
         return
     fi
 
-    log_info "=== Stage 3: Image Integrity Checks ==="
+    log_info "=== Stage 4: Image Integrity Checks ==="
 
-    if [[ -z "$IMAGES_DIGEST_CONF" || ! -f "$IMAGES_DIGEST_CONF" ]]; then
-        log_warn "images_digest.conf not provided, skipping image verification"
+    # Find the first rendered bundle file and read its relatedImages.
+    local bundle_file=""
+    IFS=',' read -ra CATALOG_LIST <<< "$CATALOGS"
+    for catalog_ver in "${CATALOG_LIST[@]}"; do
+        local candidate="${REPO_ROOT}/catalogs/${catalog_ver}/catalog/openshift-cert-manager-operator/bundle-v${VERSION}.yaml"
+        if [[ -f "$candidate" ]]; then
+            bundle_file="$candidate"
+            break
+        fi
+    done
+
+    if [[ -z "$bundle_file" ]]; then
+        log_warn "no rendered bundle-v${VERSION}.yaml found; skipping image verification"
         return
     fi
 
-    log_info "Using images from: ${IMAGES_DIGEST_CONF}"
+    local images
+    images=$(python3 -c "
+import yaml
+with open('${bundle_file}') as f:
+    doc = yaml.safe_load(f)
+for img in doc.get('relatedImages', []):
+    print(f\"{img.get('name', '')}\t{img.get('image', '')}\")
+" 2>/dev/null || echo "")
 
-    while IFS='=' read -r key value; do
-        [[ -z "$key" ]] && continue
-        local image="$value"
-        local registry="${image%%/*}"
+    if [[ -z "$images" ]]; then
+        log_warn "bundle has no relatedImages; skipping image verification"
+        return
+    fi
 
-        # skopeo inspect
+    log_info "Using relatedImages from: ${bundle_file}"
+
+    while IFS=$'\t' read -r key image; do
+        [[ -z "$image" ]] && continue
+
+        # skopeo inspect — with a stage-registry fallback: pre-GA the staged
+        # bundle references prod-registry pullspecs whose digests only exist
+        # in the stage registry yet (QE clusters mirror prod->stage via IDMS,
+        # which the upgrade test sets up). Accessible in either = PASS.
         log_info "  Running: skopeo inspect --no-tags docker://${image}"
         if skopeo inspect --no-tags "docker://${image}" >/dev/null 2>&1; then
             log_pass "${key}: image exists and is accessible"
         else
-            log_fail "${key}: image NOT accessible (${image})"
-            continue
+            local stage_image="${STAGE_REGISTRY}/${image#*/}"
+            if skopeo inspect --no-tags "docker://${stage_image}" >/dev/null 2>&1; then
+                log_pass "${key}: image accessible in stage registry (${stage_image%%@*}); prod pull mirrors to stage pre-GA"
+                image="$stage_image"
+            else
+                log_fail "${key}: image NOT accessible in prod or stage registry (${image})"
+                continue
+            fi
         fi
 
         # Check RELEASE_VERSION label
@@ -424,32 +554,59 @@ print(labels.get('version', labels.get('release', '')))
         else
             log_warn "${key}: version label not found"
         fi
-    done < <(grep -v "^#" "$IMAGES_DIGEST_CONF" | grep -v "^$")
+    done <<< "$images"
 }
 
-# Stage 4: CVE Regression Check
+# Stage 5: CVE Regression Check
 verify_cves() {
     if [[ "$SKIP_IMAGE_CHECKS" == "true" || -z "$TARGET_CVES" ]]; then
-        log_info "=== Stage 4: CVE Regression Check (SKIPPED) ==="
+        log_info "=== Stage 5: CVE Regression Check (SKIPPED) ==="
         return
     fi
 
-    log_info "=== Stage 4: CVE Regression Check ==="
-
-    if [[ -z "$IMAGES_DIGEST_CONF" || ! -f "$IMAGES_DIGEST_CONF" ]]; then
-        log_warn "images_digest.conf not provided, skipping CVE check"
-        return
-    fi
+    log_info "=== Stage 5: CVE Regression Check ==="
 
     IFS=',' read -ra CVE_LIST <<< "$TARGET_CVES"
 
-    # Scan a representative image (operator)
-    local operator_image
-    operator_image=$(grep "CERT_MANAGER_OPERATOR_IMAGE" "$IMAGES_DIGEST_CONF" | cut -d= -f2)
+    # Scan a representative image (operator). Prefer the operator image from
+    # the bundle's own relatedImages; fall back to images_digest.conf.
+    local operator_image=""
+    local bundle_file=""
+    IFS=',' read -ra CATALOG_LIST <<< "$CATALOGS"
+    for catalog_ver in "${CATALOG_LIST[@]}"; do
+        local candidate="${REPO_ROOT}/catalogs/${catalog_ver}/catalog/openshift-cert-manager-operator/bundle-v${VERSION}.yaml"
+        if [[ -f "$candidate" ]]; then
+            bundle_file="$candidate"
+            break
+        fi
+    done
+    if [[ -n "$bundle_file" ]]; then
+        operator_image=$(python3 -c "
+import yaml
+with open('${bundle_file}') as f:
+    doc = yaml.safe_load(f)
+for img in doc.get('relatedImages', []):
+    if 'cert-manager-operator' in str(img.get('name', '')):
+        print(img.get('image', ''))
+        break
+" 2>/dev/null || echo "")
+    fi
+    if [[ -z "$operator_image" && -n "$IMAGES_DIGEST_CONF" && -f "$IMAGES_DIGEST_CONF" ]]; then
+        operator_image=$(grep "CERT_MANAGER_OPERATOR_IMAGE" "$IMAGES_DIGEST_CONF" | cut -d= -f2)
+    fi
 
     if [[ -z "$operator_image" ]]; then
-        log_warn "CERT_MANAGER_OPERATOR_IMAGE not found in images_digest.conf"
+        log_warn "operator image not found in bundle relatedImages or images_digest.conf"
         return
+    fi
+
+    # Stage-registry fallback for the CVE scan target (same reason as the
+    # image checks: pre-GA the prod digest may only exist in stage).
+    if ! skopeo inspect --no-tags "docker://${operator_image}" >/dev/null 2>&1; then
+        local stage_operator="${STAGE_REGISTRY}/${operator_image#*/}"
+        if skopeo inspect --no-tags "docker://${stage_operator}" >/dev/null 2>&1; then
+            operator_image="$stage_operator"
+        fi
     fi
 
     log_info "Running: trivy image --severity HIGH,CRITICAL --scanners vuln ${operator_image}"
@@ -483,7 +640,9 @@ generate_report() {
             echo "# Staged Release Verification Report"
             echo ""
             echo "**Version:** ${VERSION}"
+            echo "**Channel:** ${CHANNEL}"
             echo "**Bundle Digest:** \`${BUNDLE_DIGEST:-auto-derived}\`"
+            echo "**FBC Index:** \`${FBC_INDEX:-not provided}\`"
             echo "**Catalogs:** ${CATALOGS}"
             echo ""
             echo "## Results: ${PASS_COUNT} passed, ${FAIL_COUNT} failed, ${WARN_COUNT} warnings"
@@ -568,6 +727,7 @@ main() {
     check_dependencies
     verify_metadata
     verify_channels
+    verify_fbc
     verify_images
     verify_cves
     generate_report

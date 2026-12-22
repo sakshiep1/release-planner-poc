@@ -286,9 +286,10 @@ async def run_script(
             await emit(line, line_level(line))
 
     exit_code: int = 0
+    timeout = cfg.script_timeouts.get(script_key, cfg.timeout_s)
     try:
         try:
-            await asyncio.wait_for(_pump(), timeout=cfg.timeout_s)
+            await asyncio.wait_for(_pump(), timeout=timeout)
             exit_code = await asyncio.wait_for(proc.wait(), timeout=30)
         except asyncio.TimeoutError:
             if key in _STOP_REQUESTED:
@@ -296,7 +297,7 @@ async def run_script(
                 exit_code = await proc.wait()
             else:
                 proc.kill()
-                msg = f"Script timed out after {cfg.timeout_s}s"
+                msg = f"Script timed out after {timeout}s"
                 lines.append(msg)
                 await emit(msg, "error")
                 exit_code = 124
